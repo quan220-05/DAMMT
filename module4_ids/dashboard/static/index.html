@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Module 4: Security Operations Center & Real-Time IDS</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+</head>
+<body class="cyber-soc-body">
+
+    <!-- Top Navigation Header -->
+    <header class="soc-header">
+        <div class="header-left">
+            <div class="logo-badge">
+                <span class="shield-icon">🛡️</span>
+                <div>
+                    <h1>CYBER DEFENSE IDS <span class="badge-version">MODULE 4</span></h1>
+                    <p class="subtitle">Log-Based Intrusion Detection & Active Response System</p>
+                </div>
+            </div>
+        </div>
+        <div class="header-right">
+            <div class="connection-status" id="ws-status">
+                <span class="status-dot pulsing"></span>
+                <span id="ws-status-text">CONNECTING TO IDS ENGINE...</span>
+            </div>
+            <div class="clock-display" id="system-clock">--:--:-- UTC</div>
+        </div>
+    </header>
+
+    <!-- Main Container -->
+    <main class="soc-container">
+
+        <!-- Top Metric KPI Cards -->
+        <section class="kpi-grid">
+            <div class="kpi-card glass-panel">
+                <div class="kpi-icon-wrapper cyan">📊</div>
+                <div class="kpi-data">
+                    <span class="kpi-label">TOTAL REQUESTS</span>
+                    <h2 class="kpi-value text-cyan" id="kpi-requests">0</h2>
+                </div>
+                <div class="kpi-sub">Traefik v3.2 Stream</div>
+            </div>
+
+            <div class="kpi-card glass-panel">
+                <div class="kpi-icon-wrapper red">⚠️</div>
+                <div class="kpi-data">
+                    <span class="kpi-label">THREATS DETECTED</span>
+                    <h2 class="kpi-value text-red" id="kpi-attacks">0</h2>
+                </div>
+                <div class="kpi-sub">Pattern & Anomaly Match</div>
+            </div>
+
+            <div class="kpi-card glass-panel">
+                <div class="kpi-icon-wrapper purple">🚫</div>
+                <div class="kpi-data">
+                    <span class="kpi-label">ACTIVE BLOCKED IPs</span>
+                    <h2 class="kpi-value text-purple" id="kpi-blocked">0</h2>
+                </div>
+                <div class="kpi-sub">Proxy Layer Filter (M1)</div>
+            </div>
+
+            <div class="kpi-card glass-panel">
+                <div class="kpi-icon-wrapper green">⚡</div>
+                <div class="kpi-data">
+                    <span class="kpi-label">AUTO-RESPONSE</span>
+                    <h2 class="kpi-value text-green">ACTIVE</h2>
+                </div>
+                <div class="kpi-sub">Fail2ban Mode Engaged</div>
+            </div>
+        </section>
+
+        <!-- Threat Intelligence & Visualization Grid -->
+        <section class="visual-grid">
+            <!-- World Attack Map -->
+            <div class="card-visual glass-panel map-card">
+                <div class="card-header">
+                    <div class="card-title">
+                        <span class="icon">🌐</span>
+                        <h3>GLOBAL ATTACK GEOLOCATION MAP</h3>
+                    </div>
+                    <span class="live-tag"><span class="blink-dot"></span> LIVE THREAT RADAR</span>
+                </div>
+                <div class="map-viewport">
+                    <canvas id="attackMapCanvas" width="900" height="420"></canvas>
+                    <div class="map-overlay-info" id="map-target-info">
+                        Ready. Monitoring global traffic.
+                    </div>
+                </div>
+            </div>
+
+            <!-- Attack Classification Distribution -->
+            <div class="card-visual glass-panel stats-card">
+                <div class="card-header">
+                    <div class="card-title">
+                        <span class="icon">📈</span>
+                        <h3>ATTACK CLASSIFICATION BREAKDOWN</h3>
+                    </div>
+                </div>
+                <div class="breakdown-list">
+                    <div class="breakdown-item">
+                        <div class="item-meta">
+                            <span class="name"><span class="type-pill sqli">SQLi</span> SQL Injection</span>
+                            <span class="count" id="count-sqli">0</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="fill sqli-fill" id="bar-sqli" style="width: 0%"></div>
+                        </div>
+                    </div>
+
+                    <div class="breakdown-item">
+                        <div class="item-meta">
+                            <span class="name"><span class="type-pill xss">XSS</span> Cross-Site Scripting</span>
+                            <span class="count" id="count-xss">0</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="fill xss-fill" id="bar-xss" style="width: 0%"></div>
+                        </div>
+                    </div>
+
+                    <div class="breakdown-item">
+                        <div class="item-meta">
+                            <span class="name"><span class="type-pill traversal">LFI</span> Path Traversal</span>
+                            <span class="count" id="count-traversal">0</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="fill traversal-fill" id="bar-traversal" style="width: 0%"></div>
+                        </div>
+                    </div>
+
+                    <div class="breakdown-item">
+                        <div class="item-meta">
+                            <span class="name"><span class="type-pill brute">BRUTE</span> Brute-Force Auth</span>
+                            <span class="count" id="count-brute">0</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="fill brute-fill" id="bar-brute" style="width: 0%"></div>
+                        </div>
+                    </div>
+
+                    <div class="breakdown-item">
+                        <div class="item-meta">
+                            <span class="name"><span class="type-pill rate">RATE</span> Rate Anomaly / Fuzzing</span>
+                            <span class="count" id="count-rate">0</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="fill rate-fill" id="bar-rate" style="width: 0%"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="severity-summary">
+                    <h4>SEVERITY DISTRIBUTION</h4>
+                    <div class="severity-badges">
+                        <span class="sev-badge critical" id="sev-critical">CRITICAL: 0</span>
+                        <span class="sev-badge high" id="sev-high">HIGH: 0</span>
+                        <span class="sev-badge medium" id="sev-medium">MEDIUM: 0</span>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Lower Panel: Real-time Alert Feed & Active Blacklist Console -->
+        <section class="bottom-grid">
+
+            <!-- Real-Time Alerts Stream -->
+            <div class="glass-panel alerts-panel">
+                <div class="card-header">
+                    <div class="card-title">
+                        <span class="icon">⚡</span>
+                        <h3>REAL-TIME ATTACK EVENT STREAM</h3>
+                    </div>
+                    <span class="badge-counter" id="alert-counter-badge">0 Alerts</span>
+                </div>
+                <div class="table-container">
+                    <table class="soc-table">
+                        <thead>
+                            <tr>
+                                <th>TIME (UTC)</th>
+                                <th>ATTACKER IP</th>
+                                <th>ATTACK TYPE</th>
+                                <th>SEVERITY</th>
+                                <th>TRIGGERED PAYLOAD / URL</th>
+                                <th>ACTION</th>
+                            </tr>
+                        </thead>
+                        <tbody id="alerts-tbody">
+                            <tr>
+                                <td colspan="6" class="empty-state">No attacks detected yet. Proxy traffic is clean.</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Active Blacklist Management Console -->
+            <div class="glass-panel blacklist-panel">
+                <div class="card-header">
+                    <div class="card-title">
+                        <span class="icon">🔒</span>
+                        <h3>PROXY BLACKLIST CONSOLE (MODULE 1)</h3>
+                    </div>
+                    <button class="btn btn-outline" id="btn-manual-block-modal">+ BLOCK IP MANUALLY</button>
+                </div>
+
+                <div class="table-container">
+                    <table class="soc-table">
+                        <thead>
+                            <tr>
+                                <th>BLOCKED IP</th>
+                                <th>REASON</th>
+                                <th>TYPE</th>
+                                <th>BLOCKED AT</th>
+                                <th>TTL</th>
+                                <th>ACTION</th>
+                            </tr>
+                        </thead>
+                        <tbody id="blacklist-tbody">
+                            <tr>
+                                <td colspan="6" class="empty-state">Blacklist is currently empty.</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+        </section>
+
+    </main>
+
+    <!-- Modal Manual Block -->
+    <div class="modal-overlay" id="manual-modal" style="display: none;">
+        <div class="modal-box glass-panel">
+            <div class="modal-header">
+                <h3>MANUAL IP BLACKLIST</h3>
+                <button class="btn-close" id="btn-close-modal">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label>IP Address to Block:</label>
+                    <input type="text" id="manual-ip-input" placeholder="e.g. 198.51.100.99" class="input-text">
+                </div>
+                <div class="form-group">
+                    <label>Reason / Description:</label>
+                    <input type="text" id="manual-reason-input" placeholder="Suspicious activity reported" class="input-text" value="Manual block by Security Officer">
+                </div>
+                <div class="form-group">
+                    <label>Duration (Seconds):</label>
+                    <input type="number" id="manual-duration-input" value="3600" class="input-text">
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" id="btn-cancel-modal">Cancel</button>
+                <button class="btn btn-danger" id="btn-confirm-block">CONFIRM & BLOCK IP</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>

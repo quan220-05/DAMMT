@@ -1,0 +1,2 @@
+- pipeline.id: traefik_ids_pipeline
+  path.config: "/usr/share/logstash/pipeline/traefik_access_log.conf"

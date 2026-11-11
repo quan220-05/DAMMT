@@ -1,0 +1,165 @@
+version: '3.8'
+
+# ==============================================================================
+# UNIFIED DOCKER COMPOSE CHO TOÀN BỘ 5 MODULES (ĐỒ ÁN MẠNG MÁY TÍNH - DAMMT)
+# ==============================================================================
+
+services:
+  # ----------------------------------------------------------------------------
+  # SERVICE 1: TRAEFIK v3.2 CORE REVERSE PROXY & GATEWAY
+  # Tiếp nhận lưu lượng người dùng, xuất Access Log JSON và chuyển tiếp vào Module 1
+  # ----------------------------------------------------------------------------
+  traefik:
+    image: traefik:v3.2
+    container_name: dammt_traefik_gateway
+    restart: always
+    ports:
+      - "8088:80"      # Cổng tiếp nhận Web Traffic (thay cho port 80 bị chiếm)
+      - "8080:8080"    # Traefik Dashboard
+    volumes:
+      - ./module4_ids/traefik_config/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./module4_ids/traefik_config/dynamic_conf.yml:/etc/traefik/dynamic_conf.yml:ro
+      - traefik_logs:/var/log/traefik
+    depends_on:
+      - module1_core_proxy
+      - mock_backend
+    networks:
+      - dammt_mesh_net
+
+  # ----------------------------------------------------------------------------
+  # SERVICE 2: MODULE 1 - CORE PROXY & DYNAMIC ROUTER ENGINE
+  # Multi-Site Routing, Asset Proxy (CORS), RAM Cache Poller & Contract A Client
+  # ----------------------------------------------------------------------------
+  module1_core_proxy:
+    build:
+      context: .
+      dockerfile: module1_core_proxy/Dockerfile
+    container_name: dammt_module1_core_proxy
+    restart: always
+    ports:
+      - "8001:8001"
+    environment:
+      - MODULE2_URL=http://module2_script_engine:8002/api/v1/contract-a
+      - MODULE3_URL=http://module3_central_iam:8003
+      - MODULE4_URL=http://module4_ids:8085
+      - MODULE5_URL=http://module5_traffic_shaping:8005
+      - MODULE3_CONFIG_URL=http://module3_central_iam:8003/api/v1/config/sites
+      - CONFIG_POLL_INTERVAL=5
+    depends_on:
+      - module2_script_engine
+      - module3_central_iam
+      - module5_traffic_shaping
+    networks:
+      - dammt_mesh_net
+
+  # ----------------------------------------------------------------------------
+  # SERVICE 3: MODULE 2 - SCRIPT EXECUTION ENGINE & ENGINE SANDBOX
+  # Tiếp nhận Contract A, thực thi Sandbox (Timeout 2s), rewrite_cdn_links & inject_js_css
+  # ----------------------------------------------------------------------------
+  module2_script_engine:
+    build:
+      context: .
+      dockerfile: module2_script_engine/Dockerfile
+    container_name: dammt_module2_sandbox
+    restart: always
+    ports:
+      - "8002:8002"
+    environment:
+      - MODULE3_URL=http://module3_central_iam:8003
+      - SHARED_SCRIPTS_DIR=/app/shared_scripts
+      - SCRIPT_TIMEOUT_SECONDS=2.0
+    volumes:
+      - ./shared_scripts:/app/shared_scripts:ro
+    networks:
+      - dammt_mesh_net
+
+  # ----------------------------------------------------------------------------
+  # SERVICE 4: MODULE 3 - CENTRAL CONFIG SERVER, IAM & WEB DASHBOARD
+  # Quản lý Multi-Site, Contract B Scripts Versioning, RBAC JWT & Live Traffic Inspector
+  # ----------------------------------------------------------------------------
+  module3_central_iam:
+    build:
+      context: .
+      dockerfile: module3_central_iam/Dockerfile
+    container_name: dammt_module3_iam_config
+    restart: always
+    ports:
+      - "8003:8003"    # Web Dashboard quản trị & Contract B Server
+    volumes:
+      - ./shared_scripts:/app/shared_scripts
+    networks:
+      - dammt_mesh_net
+
+  # ----------------------------------------------------------------------------
+  # SERVICE 5: MODULE 4 - LOG-BASED INTRUSION DETECTION SYSTEM (IDS) & ACTIVE RESPONSE
+  # ModSecurity CRS RegEx Matcher, Anomaly Detection, Fail2ban Auto-Block & SOC Dashboard
+  # ----------------------------------------------------------------------------
+  module4_ids:
+    build:
+      context: .
+      dockerfile: module4_ids/Dockerfile
+    container_name: dammt_module4_ids
+    restart: always
+    ports:
+      - "8085:8085"    # Cyber SOC Security Dashboard Web UI
+    environment:
+      - MODULE1_API_URL=http://module1_core_proxy:8001/api/v1/blacklist
+      - MODULE1_API_KEY=m4-secret-token-key
+      - DEFAULT_BLOCK_DURATION=3600
+    depends_on:
+      - module1_core_proxy
+    networks:
+      - dammt_mesh_net
+
+  # ----------------------------------------------------------------------------
+  # SERVICE 6: MODULE 5 - TRAFFIC SHAPING, RATE LIMITING & QUOTA MANAGEMENT
+  # Thuật toán Token/Leaky Bucket (theo IP/User/Endpoint), Quota GB/ngày và HTTP 429
+  # ----------------------------------------------------------------------------
+  module5_traffic_shaping:
+    build:
+      context: .
+      dockerfile: module5_traffic_shaping/Dockerfile
+    container_name: dammt_module5_traffic_shaping
+    restart: always
+    ports:
+      - "8005:8005"
+    networks:
+      - dammt_mesh_net
+
+  # ----------------------------------------------------------------------------
+  # SERVICE 7: LOGSTASH REAL-TIME ACCESS LOG PIPELINE
+  # Tailing Traefik access.log JSON, bóc tách URL, Query Params và chuyển sang Module 4
+  # ----------------------------------------------------------------------------
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.15.0
+    container_name: dammt_logstash_pipeline
+    restart: always
+    volumes:
+      - traefik_logs:/var/log/traefik:ro
+      - ./module4_ids/logstash/pipeline:/usr/share/logstash/pipeline:ro
+      - ./module4_ids/logstash/logstash.yml:/usr/share/logstash/config/logstash.yml:ro
+      - ./module4_ids/logstash/pipelines.yml:/usr/share/logstash/config/pipelines.yml:ro
+    environment:
+      - LS_JAVA_OPTS=-Xms256m -Xmx512m
+    depends_on:
+      - module4_ids
+    networks:
+      - dammt_mesh_net
+
+  # ----------------------------------------------------------------------------
+  # SERVICE 8: MOCK BACKEND SERVICE (TARGET WEB SERVICE)
+  # ----------------------------------------------------------------------------
+  mock_backend:
+    image: traefik/whoami:v1.10.1
+    container_name: dammt_mock_backend
+    restart: always
+    networks:
+      - dammt_mesh_net
+
+volumes:
+  traefik_logs:
+    driver: local
+
+networks:
+  dammt_mesh_net:
+    driver: bridge

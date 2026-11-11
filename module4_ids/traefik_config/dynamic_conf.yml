@@ -1,0 +1,33 @@
+# ==============================================================================
+# TRAEFIK v3.2 DYNAMIC CONFIGURATION
+# Định tuyến lưu lượng và tích hợp Middleware kiểm tra Blacklist của Module 1
+# ==============================================================================
+
+http:
+  routers:
+    # Router chính tiếp nhận lưu lượng người dùng
+    main-router:
+      rule: "PathPrefix(`/`)"
+      entryPoints:
+        - web
+      middlewares:
+        - module1-blacklist-check
+      service: module1-service
+
+  middlewares:
+    # ForwardAuth middleware: Trước khi chuyển tiếp request, Traefik hỏi Module 1
+    # xem IP này có nằm trong Blacklist hay không. Nếu nằm trong Blacklist, Module 1 trả về 403 Forbidden.
+    module1-blacklist-check:
+      forwardAuth:
+        address: "http://module1_core_proxy:8001/api/v1/check-ip"
+        trustForwardHeader: true
+        authResponseHeaders:
+          - "X-Block-Reason"
+          - "X-Blacklist-Status"
+
+  services:
+    # Chuyển tiếp toàn bộ traffic từ Traefik Gateway vào Module 1 Core Proxy Engine
+    module1-service:
+      loadBalancer:
+        servers:
+          - url: "http://module1_core_proxy:8001"
