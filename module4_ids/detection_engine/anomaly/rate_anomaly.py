@@ -4,8 +4,10 @@ Phát hiện hành vi gửi quá nhiều request lỗi (400, 404, 500) hoặc qu
 """
 
 import time
-from typing import Dict, List, Optional, Any
+from typing import Dict, Optional, Any
 from collections import deque
+
+from .event_time import event_time, record_in_window
 
 class RateAnomalyDetector:
     def __init__(self, window_seconds: int = 20, max_error_requests: int = 10):
@@ -17,28 +19,19 @@ class RateAnomalyDetector:
     def record_and_evaluate(self, normalized_event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         client_ip = normalized_event.get("client_ip", "")
         status_code = normalized_event.get("status_code", 0)
-        current_time = time.time()
-
         if not client_ip:
             return None
 
         # Chỉ ghi nhận các mã trạng thái lỗi của client hoặc server (4xx, 5xx)
-        if status_code < 400:
+        if not 400 <= status_code < 600:
             return None
 
         if client_ip not in self.error_history:
             self.error_history[client_ip] = deque()
 
         history = self.error_history[client_ip]
-        history.append(current_time)
-
-        # Loại bỏ các request vượt ngoài khung trượt thời gian
-        threshold_time = current_time - self.window_seconds
-        while history and history[0] < threshold_time:
-            history.popleft()
-
-        # Kiểm tra ngưỡng vượt mức
-        if len(history) >= self.max_error_requests:
+        current_time = event_time(normalized_event, time.time)
+        if record_in_window(history, current_time, self.window_seconds, self.max_error_requests):
             return {
                 "is_attack": True,
                 "attack_type": "RATE_ANOMALY",

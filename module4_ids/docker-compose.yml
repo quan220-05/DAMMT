@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   # ==============================================================================
   # SERVICE 1: TRAEFIK v3.2 PROXY & LOAD BALANCER
@@ -11,7 +9,9 @@ services:
     restart: always
     ports:
       - "8088:80"      # Cổng tiếp nhận Web Traffic (thay cho port 80 bị chiếm)
-      - "8080:8080"    # Traefik Dashboard & Metrics
+      - "127.0.0.1:${TRAEFIK_DASHBOARD_PORT:-8080}:8080"    # Traefik Dashboard & Metrics
+    environment:
+      MODULE4_BACKEND_URL: http://mock_backend:80
     volumes:
       - ./traefik_config/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./traefik_config/dynamic_conf.yml:/etc/traefik/dynamic_conf.yml:ro
@@ -33,7 +33,7 @@ services:
     container_name: dammt_module1_proxy
     restart: always
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
     environment:
       - PORT=8001
     networks:
@@ -55,7 +55,7 @@ services:
     environment:
       - LS_JAVA_OPTS=-Xms256m -Xmx512m
     depends_on:
-      - detection_engine
+      - module4_ids
     networks:
       - dammt_net
 
@@ -63,18 +63,20 @@ services:
   # SERVICE 4: MODULE 4 DETECTION ENGINE & SECURITY DASHBOARD
   # Microservice phân tích RegEx ModSecurity CRS, Anomaly Detection & SOC Web UI
   # ==============================================================================
-  detection_engine:
+  module4_ids:
     build:
       context: ..
       dockerfile: module4_ids/Dockerfile
     container_name: dammt_module4_ids
     restart: always
     ports:
-      - "8000:8000"    # Security Dashboard Web UI & Ingestion API
+      - "127.0.0.1:8085:8085"    # Security Dashboard Web UI & Ingestion API
     environment:
       - MODULE1_API_URL=http://module1_core_proxy:8001/api/v1/blacklist
       - MODULE1_API_KEY=m4-secret-token-key
-      - DEFAULT_BLOCK_DURATION=3600
+      - MODULE4_ADMIN_API_KEY=${MODULE4_ADMIN_API_KEY:-}
+      - ALLOW_PRIVATE_BLOCKS=${ALLOW_PRIVATE_BLOCKS:-false}
+      - DEFAULT_BLOCK_DURATION=${DEFAULT_BLOCK_DURATION:-3600}
     depends_on:
       - module1_core_proxy
     networks:

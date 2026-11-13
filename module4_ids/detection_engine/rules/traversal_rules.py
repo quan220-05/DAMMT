@@ -43,7 +43,7 @@ TRAVERSAL_RULES: List[Dict[str, Any]] = [
         "severity": "HIGH",
         "description": "Phát hiện cố gắng đọc file cấu hình nhạy cảm (.env, .git/config, web.config, wp-config.php)",
         "pattern": re.compile(
-            r"(?i)(?:\.env|\.git\/config|web\.config|wp-config\.php|\.htaccess|\.htpasswd)",
+            r"(?i)(?<![\w.-])(?:\.env(?:\.(?:local|development|production|test))?|\.git/config|web\.config|wp-config\.php|\.htaccess|\.htpasswd)(?![\w.-])",
             re.IGNORECASE
         )
     },

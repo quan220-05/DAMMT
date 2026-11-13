@@ -7,12 +7,29 @@ Tự động kích hoạt khi phát hiện tấn công, gọi API sang Module 1 
 import os
 import time
 import datetime
+from ipaddress import ip_address, ip_network
+from threading import RLock
 import requests
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, List
 
 MODULE1_API_URL = os.getenv("MODULE1_API_URL", "http://localhost:8001/api/v1/blacklist")
 MODULE1_API_KEY = os.getenv("MODULE1_API_KEY", "m4-secret-token-key")
 DEFAULT_BLOCK_DURATION = int(os.getenv("DEFAULT_BLOCK_DURATION", "3600")) # 1 hour
+PRIVATE_NETWORKS = tuple(
+    ip_network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+)
+
+
+def can_block_ip(ip: str) -> bool:
+    try:
+        address = ip_address(ip)
+    except ValueError:
+        return False
+    address = getattr(address, "ipv4_mapped", None) or address
+    if (address.is_loopback or address.is_unspecified or address.is_link_local
+            or address.is_multicast or getattr(address, "scope_id", None)):
+        return False
+    return os.getenv("ALLOW_PRIVATE_BLOCKS") == "true" or not any(address in network for network in PRIVATE_NETWORKS)
 
 class BlockEntry:
     def __init__(
@@ -70,16 +87,13 @@ class AutoBlocker:
         self.active_blocks: Dict[str, BlockEntry] = {}
         # Lịch sử chặn để phục vụ thống kê
         self.block_history: List[Dict[str, Any]] = []
+        self.lock = RLock()
 
     def is_blocked(self, ip: str) -> bool:
         """Kiểm tra IP có đang bị chặn hay không"""
-        entry = self.active_blocks.get(ip)
-        if not entry:
-            return False
-        if entry.is_expired():
-            self.unblock_ip(ip, reason="TTL_EXPIRED")
-            return False
-        return True
+        with self.lock:
+            entry = self.active_blocks.get(ip)
+            return entry is not None and not entry.is_expired()
 
     def block_ip(
         self,
@@ -92,25 +106,11 @@ class AutoBlocker:
         duration_seconds: int = DEFAULT_BLOCK_DURATION
     ) -> bool:
         """
-        Kích hoạt cơ chế chặn IP (Fail2ban style):
-        1. Cập nhật In-memory Blacklist
-        2. Gửi bản tin API sang Module 1 để chặn tại tầng Traefik Proxy
+        Gửi lệnh chặn sang Module 1 và lưu blacklist sau khi API xác nhận.
         """
-        # Nếu IP đang bị chặn và chưa hết hạn, chỉ cập nhật thêm bằng chứng
-        if ip in self.active_blocks and not self.active_blocks[ip].is_expired():
-            return True
-
-        entry = BlockEntry(
-            ip=ip,
-            attack_type=attack_type,
-            severity=severity,
-            rule_id=rule_id,
-            reason=reason,
-            evidence=evidence,
-            duration_seconds=duration_seconds
-        )
-        self.active_blocks[ip] = entry
-        self.block_history.append(entry.to_dict())
+        if not can_block_ip(ip) or duration_seconds < 0:
+            return False
+        ip = str(ip_address(ip))
 
         # Gửi API Contract sang Module 1
         headers = {
@@ -129,44 +129,47 @@ class AutoBlocker:
             "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         }
 
-        try:
-            resp = requests.post(self.module1_url, json=payload, headers=headers, timeout=3.0)
-            if resp.status_code in (200, 201):
-                print(f"[AutoBlocker SUCCESS] IP {ip} successfully blacklisted at Proxy layer.")
+        with self.lock:
+            if self.is_blocked(ip):
                 return True
-            else:
-                print(f"[AutoBlocker WARNING] Module 1 API returned {resp.status_code}: {resp.text}")
-                return True # Vẫn lưu trạng thái tại Module 4
-        except Exception as e:
-            print(f"[AutoBlocker ERROR] Failed to connect to Module 1 API ({self.module1_url}): {e}")
-            # Vẫn duy trì local block để phòng thủ nội bộ
+            try:
+                response = requests.post(self.module1_url, json=payload, headers=headers, timeout=3.0)
+                if not 200 <= response.status_code < 300:
+                    print(f"[AutoBlocker] Module 1 rejected block for {ip}: HTTP {response.status_code}")
+                    return False
+            except requests.RequestException as error:
+                print(f"[AutoBlocker] Could not block {ip}: {error}")
+                return False
+            entry = BlockEntry(ip, attack_type, severity, rule_id, reason, evidence, duration_seconds)
+            self.active_blocks[ip] = entry
+            self.block_history.append(entry.to_dict())
             return True
 
     def unblock_ip(self, ip: str, reason: str = "MANUAL_UNBLOCK") -> bool:
         """
         Mở chặn IP (Unblock) và thông báo sang Module 1
         """
-        if ip in self.active_blocks:
-            del self.active_blocks[ip]
-
-        # Gửi DELETE sang Module 1
-        url = f"{self.module1_url}/{ip}"
-        headers = {"X-API-Key": self.api_key}
         try:
-            resp = requests.delete(url, headers=headers, timeout=3.0)
-            print(f"[AutoBlocker UNBLOCK] IP {ip} unblocked ({reason}). Status: {resp.status_code}")
-            return True
-        except Exception as e:
-            print(f"[AutoBlocker UNBLOCK WARNING] Failed to call Module 1 unblock for {ip}: {e}")
+            ip = str(ip_address(ip))
+        except ValueError:
+            return False
+        with self.lock:
+            try:
+                response = requests.delete(f"{self.module1_url}/{ip}", headers={"X-API-Key": self.api_key}, timeout=3.0)
+                if response.status_code != 404 and not 200 <= response.status_code < 300:
+                    return False
+            except requests.RequestException as error:
+                print(f"[AutoBlocker] Could not unblock {ip} ({reason}): {error}")
+                return False
+            self.active_blocks.pop(ip, None)
             return True
 
     def cleanup_expired(self) -> List[str]:
         """Duyệt tìm các IP đã hết hạn TTL để tự động mở chặn"""
-        expired_ips = [ip for ip, entry in self.active_blocks.items() if entry.is_expired()]
-        for ip in expired_ips:
-            self.unblock_ip(ip, reason="TTL_EXPIRED")
-        return expired_ips
+        with self.lock:
+            expired_ips = [ip for ip, entry in self.active_blocks.items() if entry.is_expired()]
+            return [ip for ip in expired_ips if self.unblock_ip(ip, reason="TTL_EXPIRED")]
 
     def get_active_blacklist(self) -> List[Dict[str, Any]]:
-        self.cleanup_expired()
-        return [entry.to_dict() for entry in self.active_blocks.values()]
+        with self.lock:
+            return [entry.to_dict() for entry in self.active_blocks.values() if not entry.is_expired()]

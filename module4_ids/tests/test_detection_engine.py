@@ -6,6 +6,7 @@ Kiểm thử bộ luật RegEx ModSecurity CRS, Brute Force Detector, Rate Anoma
 import sys
 import os
 import unittest
+from unittest.mock import Mock, patch
 
 # Đưa đường dẫn gốc vào sys.path để import
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
@@ -113,7 +114,9 @@ class TestDetectionEngine(unittest.TestCase):
             {"decoded_request_path": "/home", "query_params": {}},
             {"decoded_request_path": "/products?category=laptops&sort=price_asc&page=3", "query_params": {"category": "laptops", "sort": "price_asc", "page": "3"}},
             {"decoded_request_path": "/about-us/company", "query_params": {}},
-            {"decoded_request_path": "/api/v1/user/profile?lang=vi", "query_params": {"lang": "vi"}}
+            {"decoded_request_path": "/api/v1/user/profile?lang=vi", "query_params": {"lang": "vi"}},
+            {"decoded_request_path": "/assets/app.environment.js"},
+            {"query_params": {"q": "sleep (5 minutes)"}, "decoded_request_path": "/search"},
         ]
         for event in clean_events:
             res = self.matcher.scan_request(event)
@@ -133,6 +136,7 @@ class TestDetectionEngine(unittest.TestCase):
         self.assertIsNotNone(alert)
         self.assertEqual(alert["attack_type"], "BRUTE_FORCE")
         self.assertEqual(alert["severity"], "CRITICAL")
+        self.assertIsNone(self.bf_detector.record_and_evaluate({"client_ip": ip, "status_code": 401, "uri_stem": "/api/v1/login"}))
         print(f" [PASS] Brute-force Anomaly successfully detected: {alert['matched_value']}")
 
     def test_rate_anomaly_detection(self):
@@ -145,6 +149,36 @@ class TestDetectionEngine(unittest.TestCase):
         self.assertIsNotNone(alert)
         self.assertEqual(alert["attack_type"], "RATE_ANOMALY")
         print(f" [PASS] Rate Anomaly / Fuzzing detected: {alert['matched_value']}")
+
+    def test_sqli_union_with_comment(self):
+        result = self.matcher.scan_request({"query_params": {"q": "UnIoN/**/SeLeCt password"}})
+        self.assertIsNotNone(result)
+        self.assertEqual(result.rule_id, "CRS-942110")
+
+    def test_brute_force_uses_event_time_and_login_endpoint(self):
+        event = {"client_ip": "192.0.2.50", "status_code": 403}
+        for path in ("/products", "/tokenomics"):
+            for _ in range(3):
+                self.assertIsNone(self.bf_detector.record_and_evaluate({**event, "uri_stem": path}))
+
+        event["uri_stem"] = "/login"
+        for second in (0, 1, 20, 22):
+            event["timestamp"] = f"2025-01-01T00:00:{second:02d}Z"
+            self.assertIsNone(self.bf_detector.record_and_evaluate(event))
+        event["timestamp"] = "2025-01-01T00:00:21Z"
+        self.assertEqual(self.bf_detector.record_and_evaluate(event)["attack_type"], "BRUTE_FORCE")
+
+    @patch("module4_ids.detection_engine.auto_block.blocker.requests.post")
+    def test_blocker_only_records_confirmed_blocks_and_allows_retry(self, post):
+        blocker = AutoBlocker()
+        post.side_effect = [Mock(status_code=500), Mock(status_code=201)]
+        block = ("198.51.100.10", "XSS", "HIGH", "CRS-941100", "Detected script tag", {})
+        self.assertFalse(blocker.block_ip(*block))
+        self.assertEqual(blocker.get_active_blacklist(), [])
+        self.assertTrue(blocker.block_ip(*block))
+        self.assertTrue(blocker.block_ip(*block))
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(blocker.get_active_blacklist()[0]["ip"], block[0])
 
 
 if __name__ == "__main__":

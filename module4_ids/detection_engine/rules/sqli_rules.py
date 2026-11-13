@@ -27,7 +27,7 @@ SQLI_RULES: List[Dict[str, Any]] = [
         "severity": "CRITICAL",
         "description": "Phát hiện truy vấn ghép bảng UNION SELECT (Union-based SQLi)",
         "pattern": re.compile(
-            r"(?i)\bunion(?:\s+all)?\s+select\b",
+            r"(?i)\bunion(?:\s|/\*[^*]*\*/)+(?:all(?:\s|/\*[^*]*\*/)+)?select\b",
             re.IGNORECASE
         )
     },
@@ -47,7 +47,7 @@ SQLI_RULES: List[Dict[str, Any]] = [
         "severity": "CRITICAL",
         "description": "Phát hiện hàm trễ thời gian nhằm khai thác Time-based Blind SQLi (sleep, benchmark, waitfor delay)",
         "pattern": re.compile(
-            r"(?i)\b(?:sleep\s*\(|benchmark\s*\(|waitfor\s+delay|pg_sleep\s*\()",
+            r"(?i)\b(?:(?:pg_)?sleep\s*\(\s*\d+(?:\.\d+)?\s*\)|benchmark\s*\(\s*\d+\s*,|waitfor\s+delay\b)",
             re.IGNORECASE
         )
     },

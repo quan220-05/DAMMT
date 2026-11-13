@@ -75,8 +75,9 @@ d:\DAMMT\
 - **Configuration Leaks:** `.env`, `.git/config`, `web.config`, `wp-config.php` (CRS-930130).
 
 ### 2.4. Statistical & Anomaly Detection
-- **Brute-Force Authentication:** Cửa sổ trượt (Sliding Window: 30s). Nếu một IP nhận quá 5 mã lỗi 401/403 nhắm vào các endpoint xác thực (`/login`, `/auth`, `/admin`), hệ thống tự động gắn cờ tấn công `BRUTE_FORCE` và đưa vào Blacklist.
-- **Rate Anomaly / Directory Fuzzing:** Giám sát các request lỗi 404/400/500 liên tiếp. Nếu vượt quá 10 request lỗi trong 20s (dấu vết của gobuster, ffuf, dirb, nikto), hệ thống tự động kích hoạt `RATE_ANOMALY` block.
+- **Brute-force:** Cảnh báo khi một IP chạm 5 phản hồi lỗi 4xx/5xx trên endpoint xác thực trong 30 giây.
+- **Rate anomaly:** Cảnh báo khi một IP chạm 10 phản hồi lỗi 4xx/5xx trong 20 giây.
+- Hai detector dùng `timestamp` của access log khi hợp lệ và phát cảnh báo khi vừa chạm ngưỡng.
 
 ---
 
@@ -110,11 +111,18 @@ d:\DAMMT\
 
 ## 4. HƯỚNG DẪN KHỞI CHẠY VÀ KIỂM THỬ
 
-### Cách 1: Chạy toàn bộ bài Kiểm thử Tích hợp Tự động (End-to-End Test Suite)
+### Cách 1: Kiểm thử API với Module 1 mock
 ```powershell
+python -m pip install -r module4_ids/detection_engine/requirements.txt
 python module4_ids/tests/run_all_tests.py
 ```
-> Script sẽ tự động khởi động các microservice, thực thi 10 unit tests, giả lập 8 kịch bản tấn công qua proxy, kiểm tra việc chặn 403, kiểm tra Security Dashboard và kiểm tra chức năng unblock. Kết quả đạt 100%.
+Script khởi động IDS và Module 1 mock, chạy `unittest`, gửi event giả lập vào API ingest rồi kiểm tra blacklist, dashboard API và mở chặn. Dùng cổng khác qua `M4_TEST_M1_PORT` và `M4_TEST_IDS_PORT` khi các cổng mặc định đã có dịch vụ sử dụng.
+
+Chạy riêng 5 testcase Log Pipeline & Parser của Thuận từ thư mục gốc repo:
+
+```powershell
+python -m unittest module4_ids.tests.test_tv1_log_pipeline -v
+```
 
 ### Cách 2: Khởi chạy thủ công các dịch vụ để xem Dashboard
 1. Khởi động Module 1 Mock Proxy:
@@ -135,8 +143,20 @@ python module4_ids/tests/run_all_tests.py
    python module4_ids/tests/simulate_attacks.py
    ```
 
-### Cách 3: Khởi chạy bằng Docker Compose
+### Cách 3: Kiểm thử qua Traefik bằng Docker Compose
+
+Compose riêng chạy Traefik ở cổng `8088`, IDS/dashboard ở `8085`, Module 1 mock và backend demo. Khi thử từ máy chạy Docker, Traefik có thể thấy địa chỉ mạng riêng của Docker. Bật `ALLOW_PRIVATE_BLOCKS` cho bài chạy demo này để kiểm tra chặn theo địa chỉ đó. Đặt khóa quản trị riêng qua `MODULE4_ADMIN_API_KEY` nếu cần thử chặn/gỡ chặn thủ công trên dashboard.
+
 ```powershell
-cd module4_ids
-docker compose up -d
+$env:ALLOW_PRIVATE_BLOCKS = 'true'
+$env:DEFAULT_BLOCK_DURATION = '15'
+docker compose -f module4_ids/docker-compose.yml up -d --build
+curl.exe -i http://localhost:8088/
+curl.exe -i 'http://localhost:8088/?q=1%20UNION%20SELECT%20password' -H 'X-Forwarded-For: 198.51.100.9'
+curl.exe -s http://localhost:8085/api/v1/alerts
+curl.exe -i http://localhost:8088/
 ```
+
+Chờ IDS ghi nhận cảnh báo SQLi trước khi thử request tiếp theo. Cảnh báo phải dùng IP kết nối mà Traefik thấy. Request tiếp theo nhận `403` trong TTL và nhận `200` khi thử lại sau 15 giây. Nếu cổng dashboard Traefik `8080` đang bận, đặt `$env:TRAEFIK_DASHBOARD_PORT = '18080'` trước khi chạy Compose.
+
+Access log Traefik trong bản demo cung cấp URL, query, header và status. Engine hỗ trợ quét `body` khi trường này có trong event ingest. Tích hợp body qua lưu lượng thật cần nguồn cấp dữ liệu và định dạng thống nhất với Module 1. Tọa độ trên dashboard là dữ liệu mô phỏng.
