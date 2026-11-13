@@ -33,7 +33,7 @@ XSS_RULES: List[Dict[str, Any]] = [
         "severity": "HIGH",
         "description": "Phát hiện giao thức giả mạo thực thi mã độc trong URI (javascript:, vbscript:, data:text/html)",
         "pattern": re.compile(
-            r"(?i)(?:javascript|vbscript|data\s*:\s*text/html)\s*:",
+            r"(?i)(?:javascript|vbscript|data\s*:\s*text\/html)\s*:",
             re.IGNORECASE
         )
     },
