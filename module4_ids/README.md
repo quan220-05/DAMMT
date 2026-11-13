@@ -2,6 +2,19 @@
 
 > **Đầu ra Module:** Giải pháp phân tích toàn bộ file log (Access Log) và lưu lượng đi qua Proxy theo thời gian thực để phát hiện các cuộc tấn công mạng (SQL Injection, XSS, Path Traversal, Brute Force) và tự động phản ứng bằng cách chặn IP tại tầng Proxy.
 
+## Vì sao có nhánh `codex/module4-log-pipeline`?
+
+Nhánh này tách phần sửa `module4_ids` khỏi `main` để cả nhóm có thể đọc diff, chạy lại testcase và duyệt thay đổi trước khi merge. Bản demo dùng Module 1 mock trong repo để kiểm tra luồng chặn IP trong lúc chờ định dạng JSON chính thức từ nhóm Module 1. [So sánh với `main`](https://github.com/quan220-05/DAMMT/compare/main...codex/module4-log-pipeline)
+
+## Đọc luồng xử lý và các thay đổi
+
+1. **Traefik nhận request và ghi log.** [`traefik.yml`](traefik_config/traefik.yml) ghi access log JSON vào `/var/log/traefik/access.log` với `bufferingSize: 0`. [`dynamic_conf.yml`](traefik_config/dynamic_conf.yml) gọi `/api/v1/check-ip` của Module 1 qua ForwardAuth trước khi chuyển request đến backend. Traefik được cấu hình để bỏ qua các header chuyển tiếp do client tự gửi. [Cấu hình forwarded headers của Traefik](https://doc.traefik.io/traefik/v3.2/routing/entrypoints/#forwarded-headers)
+2. **Logstash biến một dòng log thành một event cho IDS.** [`traefik_access_log.conf`](logstash/pipeline/traefik_access_log.conf) đọc file, bỏ dòng JSON lỗi và gửi event tới `http://module4_ids:8085/api/v1/logs/ingest`. [`docker-compose.yml`](docker-compose.yml) dùng đúng tên service và cổng này. [`normalize_traefik.rb`](logstash/pipeline/normalize_traefik.rb) tách path và các cặp query trước khi giải mã để `%26` vẫn thuộc giá trị của tham số và `id=1&id=2` giữ được cả hai giá trị. Parser ưu tiên `ClientAddr` để lấy IP kết nối, bỏ cổng và giữ nguyên địa chỉ IPv6. Log thiếu status hợp lệ dùng `0`. [`pipeline_runner.py`](logstash/pipeline_runner.py) thực hiện chuẩn hóa tương ứng bằng Python và có thể chạy riêng để theo dõi file log. Compose chạy Logstash với parser Ruby.
+3. **IDS phân tích event.** [`main.py`](detection_engine/main.py) kiểm tra regex trước, sau đó đến brute-force và rate anomaly. Hai detector dùng `timestamp` trong log khi hợp lệ, chỉ cảnh báo lúc chạm ngưỡng và bỏ qua `403` đã được đánh dấu là phản hồi do blacklist. Ví dụ, `UNION/**/SELECT` được nhận diện là SQLi, còn `/tokenomics` không được tính là endpoint đăng nhập. Alert ghi loại tấn công, mã luật và bằng chứng để nhóm kiểm tra lý do phát hiện.
+4. **Module 1 thực thi chặn, dashboard hiển thị kết quả.** [`blocker.py`](detection_engine/auto_block/blocker.py) gọi API blacklist kèm `X-API-Key`, ghi trạng thái chặn sau khi Module 1 xác nhận và gọi gỡ chặn khi hết TTL. Vì IDS đọc access log sau request, request gây cảnh báo có thể đã đến backend. Request tiếp theo từ cùng IP nhận `403` nếu vẫn đang bị chặn. [`app.js`](dashboard/static/app.js) nhận alert qua WebSocket, hiển thị IP dưới dạng dữ liệu và yêu cầu khóa quản trị khi người dùng chặn hoặc gỡ chặn thủ công.
+
+Ví dụ, gửi `/?q=1%20UNION%20SELECT%20password` qua Traefik. Logstash giải mã query, IDS phát cảnh báo `CRS-942110`, và Module 1 mock lưu IP kết nối. Trong bài chạy Docker đã kiểm tra, request tiếp theo nhận `403`, sau đó truy cập lại được khi TTL 15 giây kết thúc. Phân tích request body trên luồng thực tế còn cần nguồn cấp `body` vào event. [Cách chạy lại](#cách-3-kiểm-thử-qua-traefik-bằng-docker-compose)
+
 ---
 
 ## 1. CẤU TRÚC THƯ MỤC MODULE 4
@@ -19,7 +32,8 @@ d:\DAMMT\
 │   │   └── dynamic_conf.yml            # ForwardAuth Middleware tích hợp kiểm tra Blacklist
 │   ├── logstash/                       # Giai đoạn 2: Logstash Pipeline thu thập & chuẩn hóa
 │   │   ├── pipeline/
-│   │   │   └── traefik_access_log.conf # Ruby filter URL decode, tách query params, client IP
+│   │   │   ├── traefik_access_log.conf # Đọc log và gửi event đến IDS
+│   │   │   └── normalize_traefik.rb    # Giải mã URL, tách query và lấy IP kết nối
 │   │   ├── logstash.yml
 │   │   ├── pipelines.yml
 │   │   └── pipeline_runner.py          # Python Log Pipeline Streamer (Logstash compatible)
@@ -31,10 +45,11 @@ d:\DAMMT\
 │   │   │   └── regex_engine.py         # Multi-field Pattern Matcher
 │   │   ├── anomaly/
 │   │   │   ├── brute_force.py          # Sliding Window Brute-Force Auth Detector
-│   │   │   └── rate_anomaly.py         # Sliding Window Rate Anomaly & Fuzzing Detector
+│   │   │   ├── rate_anomaly.py         # Sliding Window Rate Anomaly & Fuzzing Detector
+│   │   │   └── event_time.py           # Timestamp và cửa sổ trượt dùng chung
 │   │   ├── auto_block/
 │   │   │   └── blocker.py              # Fail2ban-style Auto-Blocker gọi API Module 1
-│   │   ├── geo_resolver.py             # Phân giải tọa độ GeoIP cho bản đồ tấn công
+│   │   ├── geo_resolver.py             # Tọa độ mô phỏng cho bản đồ tấn công
 │   │   ├── main.py                     # Central FastAPI Engine & WebSocket Streaming Server
 │   │   └── requirements.txt
 │   ├── dashboard/                      # Giai đoạn 4: Security Operations Center Dashboard
@@ -43,9 +58,10 @@ d:\DAMMT\
 │   │       ├── app.js                  # Real-time WebSocket streaming, Threat Map & Console
 │   │       └── style.css
 │   ├── tests/                          # Giai đoạn 5: Kiểm thử tự động & Giả lập tấn công
-│   │   ├── test_detection_engine.py    # 10 Unit Tests kiểm tra rules & zero false-positives
+│   │   ├── test_detection_engine.py    # Unit test luật, anomaly và blocker
+│   │   ├── test_tv1_log_pipeline.py     # 5 testcase Log Pipeline & Parser của Thuận
 │   │   ├── simulate_attacks.py         # Giả lập SQLi, XSS, Path Traversal, Brute Force, Fuzzing
-│   │   └── run_all_tests.py            # End-to-end automated test runner (9 bước tích hợp)
+│   │   └── run_all_tests.py            # Unit test và tích hợp API với Module 1 mock
 │   ├── Dockerfile
 │   └── docker-compose.yml              # Đóng gói toàn bộ hệ sinh thái (Traefik, Logstash, Engine)
 └── README.md
@@ -123,6 +139,16 @@ Chạy riêng 5 testcase Log Pipeline & Parser của Thuận từ thư mục g�
 ```powershell
 python -m unittest module4_ids.tests.test_tv1_log_pipeline -v
 ```
+
+| Mã | Điều kiện kiểm tra | Kết quả mong đợi |
+|---|---|---|
+| TV1-01 | URL chứa `%27`, `%3D`, `+`, `%26` hoặc `%252e` | Query được giải mã đúng từng giá trị, `%26` nằm trong giá trị và `%252e` thành `%2e` sau một lần giải mã. |
+| TV1-02 | Query có `id=1&id=2` | `query_params["id"]` là `["1", "2"]`. |
+| TV1-03 | Log thiếu trường hoặc status sai kiểu | Event có đủ trường chuẩn, status thiếu hoặc sai kiểu dùng `0`, chuỗi `"401"` thành số `401` và giữ `StartUTC` khi có. |
+| TV1-04 | IPv4 có cổng, IPv6 hoặc `X-Forwarded-For` giả | `client_ip` lấy từ địa chỉ kết nối và bỏ cổng nếu có. |
+| TV1-05 | File có dòng JSON lỗi và API ingest mất kết nối tạm thời | Bỏ dòng hỏng, gửi lại event hợp lệ khi kết nối phục hồi và tiếp tục gửi event kế tiếp. |
+
+Năm ca trên dùng parser Python và HTTP mô phỏng. Bài chạy Docker ở Cách 3 kiểm tra luồng Traefik → Logstash Ruby → IDS → Module 1 mock.
 
 ### Cách 2: Khởi chạy thủ công các dịch vụ để xem Dashboard
 1. Khởi động Module 1 Mock Proxy:
