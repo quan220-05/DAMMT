@@ -11,7 +11,7 @@ entryPoints:
   web:
     address: ":80"
     forwardedHeaders:
-      insecure: true
+      insecure: false
 
 # Kích hoạt API và Traefik Dashboard (tự động mở entrypoint traefik trên cổng 8080)
 api:
@@ -41,6 +41,7 @@ accessLog:
   fields:
     defaultMode: keep
     names:
+      ClientAddr: keep
       ClientHost: keep
       ClientPort: keep
       ClientUsername: keep
@@ -65,6 +66,7 @@ accessLog:
         User-Agent: keep
         Referer: keep
         X-Forwarded-For: keep
+        X-Blacklist-Status: keep
         Content-Type: keep
         Accept: keep
         # Drop các trường nhạy cảm

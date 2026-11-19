@@ -9,11 +9,33 @@ import sys
 import time
 import json
 import urllib.parse
-from typing import Dict, Any, Optional
+from ipaddress import ip_address
+from typing import Dict, Any
 import requests
 
-DETECTION_ENGINE_URL = os.getenv("DETECTION_ENGINE_URL", "http://localhost:8000/api/v1/logs/ingest")
-TRAEFIK_LOG_PATH = os.getenv("TRAEFIK_LOG_PATH", "var/log/traefik/access.log")
+DETECTION_ENGINE_URL = os.getenv("DETECTION_ENGINE_URL", "http://localhost:8085/api/v1/logs/ingest")
+TRAEFIK_LOG_PATH = os.getenv("TRAEFIK_LOG_PATH", "/var/log/traefik/access.log")
+
+
+def connection_ip(raw_log: Dict[str, Any]) -> str:
+    for field in ("ClientAddr", "ClientHost"):
+        address = str(raw_log.get(field) or "").strip()
+        if address.startswith("["):
+            address = address[1:].partition("]")[0]
+        elif address.count(":") == 1:
+            address = address.partition(":")[0]
+        try:
+            return str(ip_address(address))
+        except ValueError:
+            continue
+    return ""
+
+
+def integer_field(raw_log: Dict[str, Any], field: str) -> int:
+    try:
+        return int(str(raw_log.get(field)))
+    except ValueError:
+        return 0
 
 class TraefikLogParser:
     @staticmethod
@@ -25,66 +47,32 @@ class TraefikLogParser:
         - Bóc tách Query Parameters thành Dictionary
         - Chuẩn hóa Client IP, User-Agent, Status Code, Timestamp
         """
-        raw_path = raw_log.get("RequestPath", "")
-        decoded_path = raw_path
-        uri_stem = raw_path
-        query_string = ""
-        query_params = {}
-
-        if raw_path:
-            try:
-                decoded_path = urllib.parse.unquote_plus(raw_path)
-            except Exception:
-                decoded_path = raw_path
-
-            if "?" in decoded_path:
-                parts = decoded_path.split("?", 1)
-                uri_stem = parts[0]
-                query_string = parts[1]
-                # Parse query parameters
-                try:
-                    parsed_qs = urllib.parse.parse_qs(query_string, keep_blank_values=True)
-                    # Convert list values to single string or list
-                    query_params = {k: v[0] if len(v) == 1 else v for k, v in parsed_qs.items()}
-                except Exception:
-                    query_params = {}
-            else:
-                uri_stem = decoded_path
-                query_string = ""
-                query_params = {}
-
-        # Client IP (ưu tiên X-Forwarded-For nếu qua proxy)
-        xff = raw_log.get("request_X-Forwarded-For", "")
-        client_host = raw_log.get("ClientHost", "")
-        if xff:
-            client_ip = str(xff).split(",")[0].strip()
-        elif client_host:
-            # Traefik might output "192.168.1.10:54321" or "192.168.1.10"
-            client_ip = str(client_host).split(":")[0].strip()
-        else:
-            client_ip = "127.0.0.1"
-
-        user_agent = str(raw_log.get("request_User-Agent", ""))
-        referer = str(raw_log.get("request_Referer", ""))
-        method = str(raw_log.get("RequestMethod", "GET"))
-        host = str(raw_log.get("RequestHost", ""))
-        status_code = int(raw_log.get("DownstreamStatus", 0))
-        duration = int(raw_log.get("Duration", 0))
-        timestamp = raw_log.get("StartUTC", raw_log.get("StartLocal", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
+        raw_path = str(raw_log.get("RequestPath") or "")
+        path, separator, raw_query = raw_path.partition("?")
+        uri_stem = urllib.parse.unquote(path)
+        query_string = urllib.parse.unquote_plus(raw_query)
+        parsed_query = urllib.parse.parse_qs(raw_query, keep_blank_values=True)
+        query_params = {key: values[0] if len(values) == 1 else values
+                        for key, values in parsed_query.items()}
+        timestamp = raw_log.get("StartUTC") or raw_log.get("StartLocal")
+        if not timestamp:
+            timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
         return {
-            "client_ip": client_ip,
-            "method": method,
-            "host": host,
+            "client_ip": connection_ip(raw_log),
+            "method": str(raw_log.get("RequestMethod") or "GET"),
+            "host": str(raw_log.get("RequestHost") or ""),
             "raw_request_path": raw_path,
-            "decoded_request_path": decoded_path,
+            "decoded_request_path": uri_stem + separator + query_string,
             "uri_stem": uri_stem,
             "query_string": query_string,
             "query_params": query_params,
-            "user_agent": user_agent,
-            "referer": referer,
-            "status_code": status_code,
-            "duration": duration,
+            "user_agent": str(raw_log.get("request_User-Agent") or ""),
+            "referer": str(raw_log.get("request_Referer") or ""),
+            "status_code": integer_field(raw_log, "DownstreamStatus"),
+            "proxy_blocked": (raw_log.get("downstream_X-Blacklist-Status") == "BLOCKED"
+                              and integer_field(raw_log, "OriginStatus") == 0),
+            "duration": integer_field(raw_log, "Duration"),
             "timestamp": timestamp,
             "raw_log": raw_log
         }
@@ -111,14 +99,25 @@ def tail_log_file(file_path: str, poll_interval: float = 0.5):
                 continue
             try:
                 raw_json = json.loads(line)
+                if not isinstance(raw_json, dict):
+                    raise ValueError("Expected a JSON object")
                 normalized = TraefikLogParser.parse_and_normalize(raw_json)
-                # Ship to detection engine
-                try:
-                    requests.post(DETECTION_ENGINE_URL, json=normalized, timeout=2.0)
-                except Exception as ex:
-                    print(f"[Pipeline Error] Failed to send log to IDS engine: {ex}", file=sys.stderr)
-            except Exception as e:
+            except ValueError as e:
                 print(f"[Pipeline Error] Failed to parse log line: {e}", file=sys.stderr)
+                continue
+
+            for attempt in range(3):
+                try:
+                    response = requests.post(DETECTION_ENGINE_URL, json=normalized, timeout=2.0)
+                    if 200 <= response.status_code < 300:
+                        break
+                    print(f"[Pipeline Error] IDS engine returned HTTP {response.status_code}", file=sys.stderr)
+                    if response.status_code < 500 and response.status_code != 429:
+                        break
+                except requests.RequestException as ex:
+                    print(f"[Pipeline Error] Failed to send log to IDS engine: {ex}", file=sys.stderr)
+                if attempt < 2:
+                    time.sleep(poll_interval)
 
 
 if __name__ == "__main__":

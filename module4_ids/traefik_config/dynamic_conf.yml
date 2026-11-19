@@ -20,14 +20,14 @@ http:
     module1-blacklist-check:
       forwardAuth:
         address: "http://module1_core_proxy:8001/api/v1/check-ip"
-        trustForwardHeader: true
+        trustForwardHeader: false
         authResponseHeaders:
           - "X-Block-Reason"
           - "X-Blacklist-Status"
 
   services:
-    # Chuyển tiếp toàn bộ traffic từ Traefik Gateway vào Module 1 Core Proxy Engine
+    # Compose riêng dùng backend demo. Compose tổng mặc định dùng Module 1.
     module1-service:
       loadBalancer:
         servers:
-          - url: "http://module1_core_proxy:8001"
+          - url: {{ env "MODULE4_BACKEND_URL" | default "http://module1_core_proxy:8001" | quote }}

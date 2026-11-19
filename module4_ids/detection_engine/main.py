@@ -7,22 +7,43 @@ import os
 import time
 import asyncio
 import datetime
+import hmac
+from contextlib import asynccontextmanager, suppress
+from ipaddress import ip_address
 from typing import Dict, Any, List, Optional
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, BackgroundTasks, Request
+from fastapi import Depends, FastAPI, Header, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, HTMLResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .rules.regex_engine import PatternMatcher
 from .anomaly.brute_force import BruteForceDetector
 from .anomaly.rate_anomaly import RateAnomalyDetector
-from .auto_block.blocker import AutoBlocker
+from .auto_block.blocker import AutoBlocker, can_block_ip
 from .geo_resolver import resolve_ip_geo
+
+async def expire_blocks():
+    while True:
+        await asyncio.sleep(1)
+        await asyncio.to_thread(auto_blocker.cleanup_expired)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    cleanup_task = asyncio.create_task(expire_blocks())
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await cleanup_task
+
 
 app = FastAPI(
     title="Module 4: IDS & Security Dashboard",
     description="Real-time Log-Based Intrusion Detection System & Active Response",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan,
 )
 
 # Khởi tạo các thành phần hạt nhân
@@ -85,7 +106,13 @@ class ManualBlockPayload(BaseModel):
     attack_type: str = "MANUAL_BLOCK"
     severity: str = "HIGH"
     reason: str = "Blocked manually by Security Administrator"
-    duration_seconds: int = 3600
+    duration_seconds: int = Field(default=3600, ge=0)
+
+
+def require_admin_key(x_api_key: Optional[str] = Header(None)):
+    admin_key = os.getenv("MODULE4_ADMIN_API_KEY", "")
+    if not admin_key or not x_api_key or not hmac.compare_digest(x_api_key.encode(), admin_key.encode()):
+        raise HTTPException(status_code=401, detail="Valid Module 4 admin API key required")
 
 # ==============================================================================
 # LOG INGESTION & DETECTION LOGIC
@@ -98,7 +125,14 @@ def process_log_event(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     Nếu phát hiện vi phạm, kích hoạt Auto-Block và tạo Alert.
     """
     stats_data["total_requests"] += 1
-    client_ip = event.get("client_ip", "127.0.0.1")
+    # A request rejected by ForwardAuth has already been handled by the blacklist.
+    if event.get("proxy_blocked") is True and event.get("status_code") == 403:
+        return None
+    try:
+        client_ip = str(ip_address(str(event.get("client_ip", ""))))
+    except ValueError:
+        client_ip = ""
+    event = {**event, "client_ip": client_ip}
 
     # 1. Quét khớp mẫu RegEx (ModSecurity CRS Rules)
     match_result = pattern_matcher.scan_request(event)
@@ -172,6 +206,14 @@ def process_log_event(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 }
 
     if alert:
+        alert["blocked"] = auto_blocker.block_ip(
+            ip=client_ip,
+            attack_type=alert["attack_type"],
+            severity=alert["severity"],
+            rule_id=alert["rule_id"],
+            reason=alert["description"],
+            evidence=alert["evidence"],
+        )
         # Ghi nhận thống kê
         stats_data["total_attacks"] += 1
         atk_type = alert["attack_type"]
@@ -186,17 +228,6 @@ def process_log_event(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         alerts_history.insert(0, alert)
         if len(alerts_history) > MAX_ALERTS_STORED:
             alerts_history.pop()
-
-        # Kích hoạt Auto-Block (Fail2ban style) sang Module 1
-        auto_blocker.block_ip(
-            ip=client_ip,
-            attack_type=alert["attack_type"],
-            severity=alert["severity"],
-            rule_id=alert["rule_id"],
-            reason=alert["description"],
-            evidence=alert["evidence"],
-            duration_seconds=3600
-        )
 
         return alert
 
@@ -249,9 +280,11 @@ def get_blacklist():
     blacklist = auto_blocker.get_active_blacklist()
     return {"status": "success", "count": len(blacklist), "blacklist": blacklist}
 
-@app.post("/api/v1/blacklist")
+@app.post("/api/v1/blacklist", dependencies=[Depends(require_admin_key)])
 async def manual_block(req: ManualBlockPayload):
     """Chặn IP thủ công từ Security Dashboard"""
+    if not can_block_ip(req.ip):
+        raise HTTPException(status_code=422, detail="IP address is invalid or excluded from blocking")
     success = auto_blocker.block_ip(
         ip=req.ip,
         attack_type=req.attack_type,
@@ -261,6 +294,8 @@ async def manual_block(req: ManualBlockPayload):
         evidence={"target_field": "manual", "matched_value": "Admin Block"},
         duration_seconds=req.duration_seconds
     )
+    if not success:
+        raise HTTPException(status_code=502, detail="Module 1 did not confirm the block")
     # Broadcast cập nhật
     await ws_manager.broadcast({
         "type": "BLACKLIST_UPDATED",
@@ -269,10 +304,15 @@ async def manual_block(req: ManualBlockPayload):
     })
     return {"status": "success", "message": f"IP {req.ip} has been blocked"}
 
-@app.delete("/api/v1/blacklist/{ip}")
+@app.delete("/api/v1/blacklist/{ip}", dependencies=[Depends(require_admin_key)])
 async def manual_unblock(ip: str):
     """Mở chặn IP thủ công từ Security Dashboard"""
-    auto_blocker.unblock_ip(ip, reason="ADMIN_DASHBOARD_UNBLOCK")
+    try:
+        ip = str(ip_address(ip))
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail="Invalid IP address") from error
+    if not auto_blocker.unblock_ip(ip, reason="ADMIN_DASHBOARD_UNBLOCK"):
+        raise HTTPException(status_code=502, detail="Module 1 did not confirm the unblock")
     brute_force_detector.reset_ip(ip)
     rate_anomaly_detector.reset_ip(ip)
 

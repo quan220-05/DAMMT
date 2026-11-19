@@ -8,6 +8,7 @@ import sys
 import os
 import time
 import subprocess
+import secrets
 import requests
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -20,8 +21,8 @@ if root_dir not in sys.path:
     sys.path.insert(0, root_dir)
 
 # Cấu hình cổng và URL
-M1_PORT = 8001
-IDS_PORT = 8085
+M1_PORT = int(os.getenv("M4_TEST_M1_PORT", "8001"))
+IDS_PORT = int(os.getenv("M4_TEST_IDS_PORT", "8085"))
 M1_URL = f"http://127.0.0.1:{M1_PORT}"
 IDS_URL = f"http://127.0.0.1:{IDS_PORT}"
 
@@ -39,21 +40,25 @@ def wait_for_service(url: str, timeout: int = 15) -> bool:
 
 def main():
     print("=" * 80)
-    print("      KIỂM THỬ TÍCH HỢP TOÀN DIỆN MODULE 4 (END-TO-END INTEGRATION TEST)")
+    print("      KIỂM THỬ TÍCH HỢP API MODULE 4 VỚI MODULE 1 MOCK")
     print("=" * 80)
 
     # 1. Khởi động Module 1 Mock Server
     print(f"\n[BƯỚC 1] Khởi chạy Module 1 Proxy Mock Server trên port {M1_PORT}...")
+    child_env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     m1_proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "module1_mock.app:app", "--host", "127.0.0.1", "--port", str(M1_PORT)],
         cwd=root_dir,
+        env=child_env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL
     )
 
     # 2. Khởi động Module 4 Detection Engine & Dashboard
     print(f"[BƯỚC 2] Khởi chạy Module 4 Detection Engine & Dashboard trên port {IDS_PORT}...")
-    ids_env = os.environ.copy()
+    ids_env = child_env.copy()
+    admin_key = secrets.token_urlsafe()
+    ids_env["MODULE4_ADMIN_API_KEY"] = admin_key
     ids_env["MODULE1_API_URL"] = f"{M1_URL}/api/v1/blacklist"
     ids_env["IDS_INGEST_URL"] = f"{IDS_URL}/api/v1/logs/ingest"
     os.environ["IDS_INGEST_URL"] = f"{IDS_URL}/api/v1/logs/ingest"
@@ -76,13 +81,13 @@ def main():
 
         # 3. Chạy Unit Tests của Detection Engine
         print("[BƯỚC 3] Chạy kiểm thử Unit Tests tập luật ModSecurity CRS & Bộ phát hiện Anomaly...")
-        res = subprocess.run([sys.executable, "module4_ids/tests/test_detection_engine.py"], cwd=root_dir)
+        res = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "module4_ids/tests"], cwd=root_dir)
         if res.returncode != 0:
             raise RuntimeError("Unit test thất bại!")
-        print(">>> 10/10 Unit tests ĐẠT chuẩn tuyệt đối!\n")
+        print(">>> Unit tests đã chạy thành công.\n")
 
         # 4. Chạy Giả lập tấn công thực tế
-        print("[BƯỚC 4] Thực thi kịch bản giả lập các cuộc tấn công qua Proxy...")
+        print("[BƯỚC 4] Gửi event tấn công giả lập đến API ingest...")
         from module4_ids.tests.simulate_attacks import run_simulation
         run_simulation()
 
@@ -119,6 +124,9 @@ def main():
         print("\n[BƯỚC 7] Kiểm chứng dữ liệu hiển thị trên Security Dashboard...")
         stats_resp = requests.get(f"{IDS_URL}/api/v1/stats")
         stats = stats_resp.json()
+        assert stats["active_blocked_ips"] == blocked_count, (
+            f"Blacklist Module 4 ({stats['active_blocked_ips']}) và mock Module 1 ({blocked_count}) không khớp"
+        )
         print(f"    - Total Requests Analyzed:  {stats['total_requests']}")
         print(f"    - Total Attacks Detected:   {stats['total_attacks']}")
         print(f"    - Active Blacklisted IPs:   {stats['active_blocked_ips']}")
@@ -136,7 +144,10 @@ def main():
         # 9. Kiểm chứng chức năng Mở chặn (Unblock)
         print("\n[BƯỚC 9] Kiểm chứng chức năng Mở chặn IP (Unblock)...")
         unblock_ip_target = "198.51.100.10"
-        unblock_resp = requests.delete(f"{IDS_URL}/api/v1/blacklist/{unblock_ip_target}")
+        unblock_url = f"{IDS_URL}/api/v1/blacklist/{unblock_ip_target}"
+        assert requests.delete(unblock_url, timeout=3).status_code == 401
+        unblock_resp = requests.delete(unblock_url, headers={"X-API-Key": admin_key}, timeout=3)
+        unblock_resp.raise_for_status()
         print(f"    - Gửi lệnh Unblock IP {unblock_ip_target}: {unblock_resp.json()}")
         time.sleep(0.5)
 
@@ -147,7 +158,7 @@ def main():
         print("    >>> ĐẠT: Mở chặn thành công, IP có thể truy cập trở lại!")
 
         print("\n" + "=" * 80)
-        print("  🎉 TẤT CẢ 9 BƯỚC KIỂM THỬ TÍCH HỢP MODULE 4 ĐÃ HOÀN TẤT VÀ ĐẠT 100%!")
+        print("  TẤT CẢ 9 BƯỚC KIỂM THỬ TÍCH HỢP API ĐÃ HOÀN TẤT")
         print("=" * 80)
 
     finally:

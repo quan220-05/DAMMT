@@ -151,12 +151,12 @@ function updateAlertsTable() {
 
         return `
             <tr>
-                <td style="color: #94a3b8;">${timeShort}</td>
-                <td><strong style="color: #06b6d4;">${a.client_ip}</strong></td>
-                <td><span class="type-pill ${typeClass}">${a.attack_type}</span></td>
-                <td><span class="sev-badge ${sevClass}">${a.severity}</span></td>
+                <td style="color: #94a3b8;">${escapeHtml(timeShort)}</td>
+                <td><strong style="color: #06b6d4;">${escapeHtml(a.client_ip)}</strong></td>
+                <td><span class="type-pill ${typeClass}">${escapeHtml(a.attack_type)}</span></td>
+                <td><span class="sev-badge ${escapeHtml(sevClass)}">${escapeHtml(a.severity)}</span></td>
                 <td><span style="color: #cbd5e1;">${escapeHtml(urlSnippet)}</span>${matched}</td>
-                <td><span class="badge-action-blocked">AUTO-BLOCKED</span></td>
+                <td>${a.blocked ? '<span class="badge-action-blocked">AUTO-BLOCKED</span>' : 'ALERT ONLY'}</td>
             </tr>
         `;
     }).join("");
@@ -170,32 +170,37 @@ function updateBlacklistTable() {
     }
 
     tbody.innerHTML = blacklist.map(b => {
-        const remaining = b.remaining_seconds > 0 ? `${b.remaining_seconds}s` : "PERMANENT";
+        const remaining = b.duration_seconds === 0 ? "PERMANENT" : `${b.remaining_seconds}s`;
         const blockedAt = b.blocked_at.split("T")[1]?.replace("Z", "") || b.blocked_at;
         return `
             <tr>
-                <td><strong style="color: #ef4444;">${b.ip}</strong></td>
+                <td><strong style="color: #ef4444;">${escapeHtml(b.ip)}</strong></td>
                 <td style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(b.reason)}</td>
-                <td><span class="type-pill sqli">${b.attack_type}</span></td>
-                <td style="color: #94a3b8;">${blockedAt}</td>
-                <td style="color: #f59e0b; font-weight: bold;">${remaining}</td>
+                <td><span class="type-pill sqli">${escapeHtml(b.attack_type)}</span></td>
+                <td style="color: #94a3b8;">${escapeHtml(blockedAt)}</td>
+                <td style="color: #f59e0b; font-weight: bold;">${escapeHtml(remaining)}</td>
                 <td>
-                    <button class="btn btn-danger btn-sm" onclick="unblockIp('${b.ip}')">UNBLOCK</button>
+                    <button class="btn btn-danger btn-sm" data-unblock-ip="${escapeHtml(b.ip)}">UNBLOCK</button>
                 </td>
             </tr>
         `;
     }).join("");
+    for (const button of tbody.querySelectorAll("[data-unblock-ip]")) {
+        button.addEventListener("click", () => unblockIp(button.dataset.unblockIp));
+    }
 }
 
 async function unblockIp(ip) {
+    const key = window.prompt("Module 4 admin API key");
+    if (!key) return;
     try {
-        const res = await fetch(`/api/v1/blacklist/${ip}`, { method: "DELETE" });
-        if (res.ok) {
-            console.log(`Unblocked IP: ${ip}`);
-            fetchData();
-        }
+        const res = await fetch(`/api/v1/blacklist/${encodeURIComponent(ip)}`, {
+            method: "DELETE", headers: { "X-API-Key": key }
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        fetchData();
     } catch (e) {
-        console.error("Failed to unblock IP:", e);
+        alert("Failed to unblock IP: " + e.message);
     }
 }
 
@@ -339,19 +344,22 @@ document.getElementById("btn-cancel-modal").onclick = () => modal.style.display 
 document.getElementById("btn-confirm-block").onclick = async () => {
     const ip = document.getElementById("manual-ip-input").value.trim();
     const reason = document.getElementById("manual-reason-input").value.trim();
-    const duration = parseInt(document.getElementById("manual-duration-input").value) || 3600;
+    const duration = Number.parseInt(document.getElementById("manual-duration-input").value, 10);
 
     if (!ip) {
         alert("Please enter a valid IP address");
         return;
     }
+    const key = window.prompt("Module 4 admin API key");
+    if (!key) return;
 
     try {
         const res = await fetch("/api/v1/blacklist", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ip, reason, duration_seconds: duration })
+            headers: { "Content-Type": "application/json", "X-API-Key": key },
+            body: JSON.stringify({ ip, reason, duration_seconds: Number.isNaN(duration) ? 3600 : duration })
         });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         if (res.ok) {
             modal.style.display = "none";
             document.getElementById("manual-ip-input").value = "";
