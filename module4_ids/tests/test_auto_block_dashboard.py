@@ -6,13 +6,18 @@ Run from the repository root with:
 Các kiểm thử giả lập Module 1, không cần khởi chạy dịch vụ proxy thật.
 """
 
+import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
+import requests
 from fastapi.testclient import TestClient
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -53,6 +58,14 @@ class PrettyTestResult(unittest.TextTestResult):
         detail = self._exc_info_to_string(err, test)
         self.errors.append((test, detail))
         self._write_case(test, "ERROR", detail)
+
+    def addSubTest(self, test, subtest, err):
+        # in cả lỗi nằm trong self.subTest(), mặc định unittest chỉ ghi ký tự F
+        if err is not None:
+            detail = self._exc_info_to_string(err, test)
+            failed = issubclass(err[0], test.failureException)
+            (self.failures if failed else self.errors).append((subtest, detail))
+            self._write_case(test, f"{'FAIL' if failed else 'ERROR'} {subtest._subDescription()}", detail)
 
     def addSkip(self, test, reason):
         self.skipped.append((test, reason))
@@ -153,6 +166,68 @@ class TestBlocker(unittest.TestCase):
         self.assertFalse(entry.is_expired())
         self.assertEqual(entry.to_dict()["expires_at"], "NEVER")
 
+    @patch("module4_ids.detection_engine.auto_block.blocker.requests.post")
+    def test_module1_down_on_block(self, mocked_post):
+        """Kiểm tra Module 1 mất kết nối hoặc timeout khi chặn: block_ip trả False, IP không bị ghi vào blacklist, lần sau gửi lại được"""
+        for error in (requests.ConnectionError("down"), requests.Timeout("slow")):
+            with self.subTest(error=type(error).__name__):
+                mocked_post.reset_mock()
+                mocked_post.side_effect = error
+                self.assertFalse(self.block())
+                self.assertNotIn(self.valid_ip, self.blocker.active_blocks)
+
+        mocked_post.side_effect = None
+        mocked_post.return_value = SimpleNamespace(status_code=200, text="ok")
+        self.assertTrue(self.block())
+        self.assertIn(self.valid_ip, self.blocker.active_blocks)
+
+    @patch("module4_ids.detection_engine.auto_block.blocker.requests.delete")
+    @patch("module4_ids.detection_engine.auto_block.blocker.requests.post")
+    def test_module1_down_on_unblock(self, mocked_post, mocked_delete):
+        """Kiểm tra Module 1 mất kết nối hoặc trả 500 khi gỡ chặn: unblock_ip trả False và IP vẫn nằm trong blacklist để thử lại khi TTL quét lần sau"""
+        mocked_post.return_value = SimpleNamespace(status_code=200, text="ok")
+        self.assertTrue(self.block(duration=1))
+        self.blocker.active_blocks[self.valid_ip].expires_at = 0
+
+        for failure in (requests.ConnectionError("down"), SimpleNamespace(status_code=500, text="error")):
+            with self.subTest(failure=repr(failure)):
+                if isinstance(failure, Exception):
+                    mocked_delete.side_effect, mocked_delete.return_value = failure, None
+                else:
+                    mocked_delete.side_effect, mocked_delete.return_value = None, failure
+                self.assertFalse(self.blocker.unblock_ip(self.valid_ip))
+                self.assertEqual(self.blocker.cleanup_expired(), [])
+                self.assertIn(self.valid_ip, self.blocker.active_blocks)
+
+    @patch("module4_ids.detection_engine.auto_block.blocker.requests.post")
+    def test_reject_unblockable_ips(self, mocked_post):
+        """Kiểm tra không chặn loopback, IP nội bộ, link-local, multicast, chuỗi không phải IP; Module 1 không bị gọi"""
+        mocked_post.return_value = SimpleNamespace(status_code=200, text="ok")
+        env = {k: v for k, v in os.environ.items() if k != "ALLOW_PRIVATE_BLOCKS"}
+        rejected = (
+            "127.0.0.1", "::1", "0.0.0.0", "10.0.0.5", "172.16.0.1", "192.168.1.10",
+            "169.254.1.1", "224.0.0.1", "fd00::1", "::ffff:127.0.0.1",
+            "", "not-an-ip", "<script>alert(1)</script>", "198.51.100.1/24", "999.1.1.1",
+        )
+        with patch.dict(os.environ, env, clear=True):
+            for ip in rejected:
+                with self.subTest(ip=ip):
+                    self.assertFalse(self.block(ip=ip) if ip else self.blocker.block_ip(
+                        "", "XSS", "HIGH", "CRS-941100", "test", {}))
+            mocked_post.assert_not_called()
+            self.assertEqual(self.blocker.active_blocks, {})
+
+            self.assertTrue(self.block(ip="203.0.113.9"))
+            mocked_post.assert_called_once()
+
+    @patch("module4_ids.detection_engine.auto_block.blocker.requests.post")
+    def test_private_ip_allowed_only_when_enabled(self, mocked_post):
+        """Kiểm tra IP nội bộ chỉ bị chặn khi bật ALLOW_PRIVATE_BLOCKS=true (dùng cho demo Docker); loopback vẫn luôn bị từ chối"""
+        mocked_post.return_value = SimpleNamespace(status_code=200, text="ok")
+        with patch.dict(os.environ, {"ALLOW_PRIVATE_BLOCKS": "true"}):
+            self.assertTrue(self.block(ip="172.18.0.1"))
+            self.assertFalse(self.block(ip="127.0.0.1"))
+
 class TestAPI(unittest.TestCase):
     def setUp(self):
         # ẩn log console từ các thành phần được gọi trong test
@@ -235,6 +310,81 @@ class TestAPI(unittest.TestCase):
         self.assertEqual(first["ip"], "198.51.100.60")
         self.assertEqual((first["lat"], first["lng"]), (second_geo["lat"], second_geo["lng"]))
         self.assertEqual(resolve_ip_geo("198.51.100.60"), second_geo)
+
+    @patch("module4_ids.detection_engine.auto_block.blocker.requests.delete")
+    @patch("module4_ids.detection_engine.auto_block.blocker.requests.post")
+    def test_admin_api_requires_key(self, mocked_post, mocked_delete):
+        """Kiểm tra API chặn/gỡ chặn thủ công: thiếu khóa, sai khóa hoặc server chưa cấu hình khóa đều trả 401 và không gọi Module 1; đúng khóa thì thành công"""
+        mocked_post.return_value = SimpleNamespace(status_code=200, text="ok")
+        mocked_delete.return_value = SimpleNamespace(status_code=200, text="ok")
+        ip = "198.51.100.70"
+        body = {"ip": ip, "duration_seconds": 60}
+
+        with patch.dict(os.environ, {"MODULE4_ADMIN_API_KEY": ""}):
+            self.assertEqual(self.client.post("/api/v1/blacklist", json=body,
+                                              headers={"X-API-Key": "anything"}).status_code, 401)
+
+        with patch.dict(os.environ, {"MODULE4_ADMIN_API_KEY": "test-admin-key"}):
+            for headers in ({}, {"X-API-Key": "wrong-key"}):
+                with self.subTest(headers=headers):
+                    self.assertEqual(self.client.post("/api/v1/blacklist", json=body, headers=headers).status_code, 401)
+                    self.assertEqual(self.client.delete(f"/api/v1/blacklist/{ip}", headers=headers).status_code, 401)
+            mocked_post.assert_not_called()
+            mocked_delete.assert_not_called()
+
+            good = {"X-API-Key": "test-admin-key"}
+            self.assertEqual(self.client.post("/api/v1/blacklist", json=body, headers=good).status_code, 200)
+            self.assertIn(ip, ids_main.auto_blocker.active_blocks)
+            self.assertEqual(self.client.delete(f"/api/v1/blacklist/{ip}", headers=good).status_code, 200)
+            self.assertNotIn(ip, ids_main.auto_blocker.active_blocks)
+
+    @patch("module4_ids.detection_engine.auto_block.blocker.requests.post")
+    def test_ingest_rejects_script_in_client_ip(self, mocked_post):
+        """Kiểm tra client_ip chứa script không lọt vào alert: engine chuẩn hóa thành chuỗi rỗng và không gửi lệnh chặn sang Module 1"""
+        response = self.client.post("/api/v1/logs/ingest", json={
+            "client_ip": "<img src=x onerror=alert(1)>",
+            "decoded_request_path": "/?q=1 UNION SELECT password",
+        })
+
+        alert = response.json()["alert"]
+        self.assertEqual(alert["client_ip"], "")
+        self.assertFalse(alert["blocked"])
+        mocked_post.assert_not_called()
+
+
+DASHBOARD_JS = REPO_ROOT / "module4_ids" / "dashboard" / "static" / "app.js"
+
+
+class TestDashboardEscaping(unittest.TestCase):
+    def setUp(self):
+        self.source = DASHBOARD_JS.read_text(encoding="utf-8")
+
+    def test_innerhtml_templates_escape_alert_data(self):
+        """Kiểm tra mọi dữ liệu alert/blacklist chèn vào innerHTML (client_ip, ip, reason, attack_type, URL...) đều đi qua escapeHtml"""
+        bodies = re.findall(r"\.innerHTML\s*=\s*[\w.]*?\.map\(\w+\s*=>\s*\{(.*?)\}\)\.join", self.source, re.S)
+        # chỉ xét chuỗi HTML được return, biến trung gian được escape khi chèn vào đây
+        templates = [m for body in bodies for m in re.findall(r"return\s*`(.*?)`;", body, re.S)]
+        self.assertGreaterEqual(len(templates), 2, "Không tìm thấy bảng alert và blacklist trong app.js")
+
+        for body in templates:
+            for expr in re.findall(r"\$\{(.*?)\}", body):
+                if not re.search(r"\b(?:a|b|ev)\.\w+", expr):
+                    continue  # biến cục bộ đã escape hoặc giá trị cố định
+                if re.fullmatch(r"\s*[\w.]+\s*\?\s*'[^']*'\s*:\s*'[^']*'\s*", expr):
+                    continue  # dữ liệu chỉ dùng làm điều kiện, kết quả là chuỗi cố định
+                with self.subTest(expr=expr):
+                    self.assertTrue(expr.strip().startswith("escapeHtml("), f"Chưa escape: ${{{expr}}}")
+
+    @unittest.skipUnless(shutil.which("node"), "Cần Node.js để chạy hàm escapeHtml của dashboard")
+    def test_escape_html_function(self):
+        """Kiểm tra hàm escapeHtml của dashboard thay & < > \" ' bằng thực thể HTML khi chạy bằng Node.js"""
+        function = re.search(r"function escapeHtml\(str\) \{.*?\n\}", self.source, re.S).group(0)
+        payload = "<img src=x onerror=\"alert('x')\">&"
+        script = f"{function}\nprocess.stdout.write(escapeHtml({json.dumps(payload)}));"
+
+        output = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
+
+        self.assertEqual(output, "&lt;img src=x onerror=&quot;alert(&#039;x&#039;)&quot;&gt;&amp;")
 
 if __name__ == "__main__":
     unittest.main()

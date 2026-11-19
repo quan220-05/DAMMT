@@ -58,8 +58,11 @@ d:\DAMMT\
 │   │       ├── app.js                  # Real-time WebSocket streaming, Threat Map & Console
 │   │       └── style.css
 │   ├── tests/                          # Giai đoạn 5: Kiểm thử tự động & Giả lập tấn công
-│   │   ├── test_detection_engine.py    # Unit test luật, anomaly và blocker
-│   │   ├── test_tv1_log_pipeline.py     # 5 testcase Log Pipeline & Parser của Thuận
+│   │   ├── test_tv1_log_pipeline.py    # Thuận: Log Pipeline, Parser và cấu hình (10 test)
+│   │   ├── test_rules.py               # Tâm: luật regex SQLi, XSS, Path Traversal (24 test)
+│   │   ├── test_anomaly_flow.py        # Quân: Brute-force, Rate Anomaly, process_log_event (31 test)
+│   │   ├── test_auto_block_dashboard.py # Thăng: Auto-Block, API, WebSocket, Dashboard (16 test)
+│   │   ├── test_detection_engine.py    # Test tổng hợp luật, anomaly và blocker (13 test)
 │   │   ├── simulate_attacks.py         # Giả lập SQLi, XSS, Path Traversal, Brute Force, Fuzzing
 │   │   └── run_all_tests.py            # Unit test và tích hợp API với Module 1 mock
 │   ├── Dockerfile
@@ -134,11 +137,20 @@ python module4_ids/tests/run_all_tests.py
 ```
 Script khởi động IDS và Module 1 mock, chạy `unittest`, gửi event giả lập vào API ingest rồi kiểm tra blacklist, dashboard API và mở chặn. Dùng cổng khác qua `M4_TEST_M1_PORT` và `M4_TEST_IDS_PORT` khi các cổng mặc định đã có dịch vụ sử dụng.
 
-Chạy riêng 5 testcase Log Pipeline & Parser của Thuận từ thư mục gốc repo:
+#### Test theo từng phần
 
-```powershell
-python -m unittest module4_ids.tests.test_tv1_log_pipeline -v
-```
+Mỗi người có một file test riêng. Chạy từ thư mục gốc repo:
+
+| Phần | Người phụ trách | File test | Lệnh chạy |
+|---|---|---|---|
+| Log Pipeline & Parser | Trần Thuận | `test_tv1_log_pipeline.py` (10 test) | `python -m unittest module4_ids.tests.test_tv1_log_pipeline -v` |
+| Luật regex SQLi, XSS, Traversal | Trần Tâm | `test_rules.py` (24 test) | `python -m unittest module4_ids.tests.test_rules -v` |
+| Brute-force, Rate Anomaly, luồng xử lý | Tôn Thất Minh Quân | `test_anomaly_flow.py` (31 test) | `python -m unittest module4_ids.tests.test_anomaly_flow -v` |
+| Auto-Block & Dashboard | Lê Hữu Thăng | `test_auto_block_dashboard.py` (16 test) | `python -m unittest module4_ids.tests.test_auto_block_dashboard -v` |
+
+`run_all_tests.py` tự nạp mọi file `test_*.py` trong thư mục `tests/`. Test cấu hình của Thuận cần PyYAML và test hàm `escapeHtml` của Thăng cần Node.js; thiếu công cụ nào thì test tương ứng được bỏ qua (skip).
+
+#### Log Pipeline & Parser (Thuận)
 
 | Mã | Điều kiện kiểm tra | Kết quả mong đợi |
 |---|---|---|
@@ -147,8 +159,38 @@ python -m unittest module4_ids.tests.test_tv1_log_pipeline -v
 | TV1-03 | Log thiếu trường hoặc status sai kiểu | Event có đủ trường chuẩn, status thiếu hoặc sai kiểu dùng `0`, chuỗi `"401"` thành số `401` và giữ `StartUTC` khi có. |
 | TV1-04 | IPv4 có cổng, IPv6 hoặc `X-Forwarded-For` giả | `client_ip` lấy từ địa chỉ kết nối và bỏ cổng nếu có. |
 | TV1-05 | File có dòng JSON lỗi và API ingest mất kết nối tạm thời | Bỏ dòng hỏng, gửi lại event hợp lệ khi kết nối phục hồi và tiếp tục gửi event kế tiếp. |
+| TV1-06 | `traefik.yml` | Access log JSON, `bufferingSize: 0`, ghi vào `/var/log/traefik/access.log`; giữ User-Agent, Referer, X-Forwarded-For; bỏ Authorization, Cookie; không tin header chuyển tiếp do client gửi. |
+| TV1-07 | `dynamic_conf.yml` | Mọi router qua `module1-blacklist-check`; ForwardAuth gọi `module1_core_proxy:8001/api/v1/check-ip` với `trustForwardHeader: false`. |
+| TV1-08 | `traefik_access_log.conf`, `pipelines.yml` | Logstash đọc đúng file Traefik ghi, bỏ dòng JSON lỗi, nạp `normalize_traefik.rb` và gửi về `module4_ids:8085/api/v1/logs/ingest`. |
+| TV1-09 | `docker-compose.yml` riêng và tổng | Traefik và Logstash dùng chung volume log; có service `module4_ids` cổng 8085 và `module1_core_proxy`. |
+| TV1-10 | `pipeline_runner.py` | Đường dẫn log và URL ingest mặc định khớp cấu hình Logstash. |
 
-Năm ca trên dùng parser Python và HTTP mô phỏng. Bài chạy Docker ở Cách 3 kiểm tra luồng Traefik → Logstash Ruby → IDS → Module 1 mock.
+TV1-01 đến TV1-05 dùng parser Python và HTTP mô phỏng; parser Ruby `normalize_traefik.rb` chưa có unit test riêng. Bài chạy Docker ở Cách 3 kiểm tra luồng Traefik → Logstash Ruby → IDS → Module 1 mock.
+
+#### Brute-force, Rate Anomaly và luồng xử lý (Quân)
+
+Thời gian được giả lập bằng trường `timestamp` của event, không dùng `sleep`.
+
+- Dưới ngưỡng không có alert; chạm ngưỡng ra đúng loại và severity (`BRUTE_FORCE`/`CRITICAL`, `RATE_ANOMALY`/`HIGH`).
+- Lỗi cũ hết hạn khi cửa sổ trượt qua; mỗi IP đếm riêng; `reset_ip` xóa lịch sử.
+- `/login` trả 200, 204, 302 và các đường dẫn như `/products`, `/tokenomics` không bị tính là brute-force; mã 2xx/3xx không tính vào rate.
+- Đọc lại log cũ tính theo `timestamp` trong log; event đến lệch thứ tự vẫn được đếm.
+- `process_log_event()` kiểm tra regex trước brute-force; alert có đủ trường chung; 10 lần login sai chỉ ra 1 alert; request đã bị proxy chặn (403) được bỏ qua.
+
+#### Auto-Block và Dashboard (Thăng)
+
+Module 1 được giả lập bằng mock, không cần chạy proxy thật.
+
+- Payload gửi Module 1 đúng contract kèm `X-API-Key`; chặn trùng IP không gọi lại; hết TTL thì gọi `DELETE`; `duration_seconds=0` chặn vĩnh viễn.
+- Module 1 mất kết nối, timeout hoặc trả 500: không ghi IP vào blacklist, khi gỡ chặn lỗi thì giữ IP để thử lại.
+- Không chặn loopback, IP nội bộ, link-local, multicast hoặc chuỗi không phải IP; IP nội bộ chỉ chặn được khi bật `ALLOW_PRIVATE_BLOCKS`.
+- API chặn/gỡ chặn thủ công trả `401` khi thiếu khóa, sai khóa hoặc server chưa đặt `MODULE4_ADMIN_API_KEY`.
+- API ingest, stats, alerts, blacklist, attack-map; WebSocket gửi `INIT_DATA` và `NEW_ALERT`; cùng IP luôn ra cùng tọa độ.
+- `client_ip` chứa script không lọt vào alert; dữ liệu chèn vào bảng Dashboard đều đi qua `escapeHtml`.
+
+#### Vấn đề chờ nhóm chốt
+
+Cùng một IP login sai từ 11 lần trở lên đang sinh 2 alert: `BRUTE_FORCE` ở lần thứ 5 và `RATE_ANOMALY` ở lần thứ 11, vì các lần thất bại sau đó vẫn được cộng vào bộ đếm rate. Khi chạy thật, IP thường đã bị chặn sau alert đầu nên ít gặp; nếu Module 1 chặn không thành công thì thống kê bị đếm hai lần. Chưa có test cho trường hợp này cho tới khi nhóm chốt hành vi mong muốn.
 
 ### Cách 2: Khởi chạy thủ công các dịch vụ để xem Dashboard
 1. Khởi động Module 1 Mock Proxy:
