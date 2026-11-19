@@ -2,6 +2,8 @@
 
 import io
 import json
+import os
+import re
 import sys
 import tempfile
 import unittest
@@ -10,6 +12,22 @@ from datetime import datetime, timedelta
 from importlib.util import find_spec, module_from_spec
 from pathlib import Path
 from unittest.mock import Mock, patch
+
+try:
+    import yaml
+except ImportError:  # PyYAML chỉ cần cho test cấu hình, engine không phụ thuộc
+    yaml = None
+
+MODULE4_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = MODULE4_DIR.parent
+TRAEFIK_LOG_PATH = "/var/log/traefik/access.log"
+INGEST_PATH = "/api/v1/logs/ingest"
+
+
+def load_yaml(path):
+    # dynamic_conf.yml dùng Go template của Traefik, thay bằng chuỗi để YAML đọc được
+    text = re.sub(r"\{\{.*?\}\}", '"templated"', path.read_text(encoding="utf-8"))
+    return yaml.safe_load(text)
 
 
 class TestLogPipeline(unittest.TestCase):
@@ -144,3 +162,88 @@ class TestLogPipeline(unittest.TestCase):
         self.assertEqual(attempted_paths, ["/during-outage", "/during-outage", "/after-outage"])
         self.assertEqual(delivered_paths, ["/during-outage", "/after-outage"])
         self.assertTrue(all(call.args == (ingest_url,) for call in post.call_args_list))
+
+
+@unittest.skipIf(yaml is None, "Cần PyYAML để đọc cấu hình Traefik và Docker Compose")
+class TestPipelineConfiguration(unittest.TestCase):
+    """TV1-06: cấu hình Traefik, ForwardAuth, Logstash và Compose trỏ đúng vào nhau."""
+
+    def test_06_traefik_writes_unbuffered_json_access_log(self):
+        config = load_yaml(MODULE4_DIR / "traefik_config" / "traefik.yml")
+        access_log = config["accessLog"]
+
+        self.assertEqual(access_log["format"], "json")
+        self.assertEqual(access_log["bufferingSize"], 0)
+        self.assertEqual(access_log["filePath"], TRAEFIK_LOG_PATH)
+
+        headers = access_log["fields"]["headers"]
+        self.assertEqual(headers["defaultMode"], "drop")
+        for name in ("User-Agent", "Referer", "X-Forwarded-For"):
+            with self.subTest(header=name):
+                self.assertEqual(headers["names"][name], "keep")
+        for name in ("Authorization", "Cookie"):
+            with self.subTest(header=name):
+                self.assertEqual(headers["names"][name], "drop")
+
+        # Không tin X-Forwarded-For do client tự gửi
+        self.assertIs(config["entryPoints"]["web"]["forwardedHeaders"]["insecure"], False)
+
+    def test_07_forward_auth_checks_module1_blacklist(self):
+        http = load_yaml(MODULE4_DIR / "traefik_config" / "dynamic_conf.yml")["http"]
+        middleware_name = "module1-blacklist-check"
+
+        for name, router in http["routers"].items():
+            with self.subTest(router=name):
+                self.assertIn(middleware_name, router["middlewares"])
+
+        forward_auth = http["middlewares"][middleware_name]["forwardAuth"]
+        self.assertEqual(forward_auth["address"], "http://module1_core_proxy:8001/api/v1/check-ip")
+        self.assertIs(forward_auth["trustForwardHeader"], False)
+        self.assertIn("X-Blacklist-Status", forward_auth["authResponseHeaders"])
+
+    def test_08_logstash_reads_traefik_file_and_posts_to_ingest(self):
+        pipeline_dir = MODULE4_DIR / "logstash" / "pipeline"
+        conf = (pipeline_dir / "traefik_access_log.conf").read_text(encoding="utf-8")
+        input_block, _, rest = conf.partition("filter {")
+        filter_block, _, output_block = rest.partition("output {")
+
+        file_input = re.search(r"file\s*\{(.*?)\}", input_block, re.S).group(1)
+        self.assertRegex(file_input, rf'path\s*=>\s*"{re.escape(TRAEFIK_LOG_PATH)}"')
+        self.assertRegex(file_input, r'codec\s*=>\s*"json"')
+
+        self.assertRegex(filter_block, r'"_jsonparsefailure"\s+in\s+\[tags\]\s*\{\s*drop\s*\{\s*\}')
+        ruby_path = re.search(r'ruby\s*\{\s*path\s*=>\s*"([^"]+)"', filter_block).group(1)
+        self.assertTrue(ruby_path.startswith("/usr/share/logstash/pipeline/"))
+        self.assertTrue((pipeline_dir / Path(ruby_path).name).is_file())
+
+        self.assertRegex(output_block, rf'url\s*=>\s*"http://module4_ids:8085{re.escape(INGEST_PATH)}"')
+        self.assertRegex(output_block, r'http_method\s*=>\s*"post"')
+
+        pipelines = load_yaml(MODULE4_DIR / "logstash" / "pipelines.yml")
+        self.assertEqual(pipelines[0]["path.config"], "/usr/share/logstash/pipeline/traefik_access_log.conf")
+
+    def test_09_compose_shares_log_volume_and_service_names(self):
+        for compose_file in (MODULE4_DIR / "docker-compose.yml", REPO_ROOT / "docker-compose.yml"):
+            with self.subTest(compose=compose_file.relative_to(REPO_ROOT).as_posix()):
+                services = load_yaml(compose_file)["services"]
+                traefik_volumes = services["traefik"]["volumes"]
+                logstash_volumes = services["logstash"]["volumes"]
+
+                self.assertIn("traefik_logs:/var/log/traefik", traefik_volumes)
+                self.assertIn("traefik_logs:/var/log/traefik:ro", logstash_volumes)
+                self.assertTrue(any(v.endswith(":/usr/share/logstash/pipeline:ro") for v in logstash_volumes))
+                self.assertIn("module4_ids", services)
+                self.assertTrue(any("8085:8085" in p for p in services["module4_ids"]["ports"]))
+                self.assertIn("module1_core_proxy", services)
+
+    def test_10_python_runner_defaults_match_pipeline(self):
+        spec = find_spec("module4_ids.logstash.pipeline_runner")
+        runner = module_from_spec(spec)
+        overrides = ("TRAEFIK_LOG_PATH", "DETECTION_ENGINE_URL")
+        clean_env = {k: v for k, v in os.environ.items() if k not in overrides}
+        with patch.dict("os.environ", clean_env, clear=True), \
+             patch.dict(sys.modules, {"requests": Mock(post=Mock(), RequestException=ConnectionError)}):
+            spec.loader.exec_module(runner)
+
+        self.assertEqual(runner.TRAEFIK_LOG_PATH, TRAEFIK_LOG_PATH)
+        self.assertTrue(runner.DETECTION_ENGINE_URL.endswith(INGEST_PATH))
