@@ -1,0 +1,76 @@
+# ==============================================================================
+# TRAEFIK v3.2 STATIC CONFIGURATION - MODULE 4 LOG PIPELINE
+# ==============================================================================
+
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+
+# Định nghĩa các cổng tiếp nhận (EntryPoints)
+entryPoints:
+  web:
+    address: ":8000"
+    forwardedHeaders:
+      insecure: false
+
+# Kích hoạt API, Ping Healthcheck và Traefik Dashboard (tự động mở entrypoint traefik trên cổng 8080)
+api:
+  dashboard: true
+  insecure: true
+
+ping: {}
+
+# Cấu hình Providers
+providers:
+  file:
+    filename: "/etc/traefik/dynamic_conf.yml"
+    watch: true
+
+# CẤU HÌNH GHI LOG HỆ THỐNG TRAEFIK
+log:
+  level: INFO
+  format: json
+
+# ==============================================================================
+# GIAI ĐOẠN 2: CẤU HÌNH ACCESS LOG DẠNG JSON CHUẨN HÓA CHO IDS THEO THỜI GIAN THỰC
+# ==============================================================================
+accessLog:
+  filePath: "/var/log/traefik/access.log"
+  format: json
+  bufferingSize: 0 # Flush ngay lập tức, không buffer trong RAM để IDS phân tích thời gian thực
+
+  # Bộ lọc trường dữ liệu (Fields Filters)
+  fields:
+    defaultMode: keep
+    names:
+      ClientAddr: keep
+      ClientHost: keep
+      ClientPort: keep
+      ClientUsername: keep
+      DownstreamStatus: keep
+      Duration: keep
+      OriginContentSize: keep
+      OriginStatus: keep
+      RequestAddr: keep
+      RequestHost: keep
+      RequestMethod: keep
+      RequestPath: keep
+      RequestProtocol: keep
+      RequestPort: keep
+      RequestCount: keep
+      StartLocal: keep
+      StartUTC: keep
+
+    # Bóc tách và giữ các Header quan trọng phục vụ phát hiện tấn công
+    headers:
+      defaultMode: drop
+      names:
+        User-Agent: keep
+        Referer: keep
+        X-Forwarded-For: keep
+        X-Blacklist-Status: keep
+        Content-Type: keep
+        Accept: keep
+        # Drop các trường nhạy cảm
+        Authorization: drop
+        Cookie: drop

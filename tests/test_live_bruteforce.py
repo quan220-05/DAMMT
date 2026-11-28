@@ -4,6 +4,7 @@ Chạy kịch bản tấn công Brute-force thực tế để kiểm tra khả n
 và tự động chặn IP của hệ thống DAMMT.
 """
 
+import os
 import sys
 import time
 import requests
@@ -13,9 +14,9 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
-PROXY_GATEWAY_URL = "http://localhost:8088"
-MODULE1_URL = "http://localhost:8001"
-MODULE4_IDS_URL = "http://localhost:8085"
+PROXY_GATEWAY_URL = os.getenv("TRAEFIK_URL", "http://127.0.0.1:8100")
+MODULE1_URL = os.getenv("MODULE1_URL", "http://127.0.0.1:8001")
+MODULE4_IDS_URL = os.getenv("MODULE4_IDS_URL", "http://127.0.0.1:8400")
 
 ATTACKER_IP = "203.0.113.188"
 
@@ -30,7 +31,9 @@ def run_bruteforce_test():
 
     # 1. Khởi tạo & Kiểm tra trạng thái IP trước khi tấn công
     try:
-        requests.delete(f"{MODULE4_IDS_URL}/api/v1/blacklist/{ATTACKER_IP}", timeout=2.0)
+        admin_key = os.getenv("MODULE4_ADMIN_API_KEY", "")
+        headers = {"X-API-Key": admin_key} if admin_key else {}
+        requests.delete(f"{MODULE4_IDS_URL}/api/v1/blacklist/{ATTACKER_IP}", headers=headers, timeout=2.0)
         requests.delete(f"{MODULE1_URL}/api/v1/blacklist/{ATTACKER_IP}", timeout=2.0)
     except Exception:
         pass
@@ -83,7 +86,7 @@ def run_bruteforce_test():
     # 3. Kiểm tra thông báo cảnh báo trên Module 4 IDS & SOC Dashboard
     print("\n[BƯỚC 3] Kiểm tra thông tin ghi nhận trên Module 4 IDS...")
     r_stats = requests.get(f"{MODULE4_IDS_URL}/api/v1/stats", timeout=2.0).json()
-    brute_count = r_stats.get("stats", {}).get("attacks_by_type", {}).get("BRUTE_FORCE", 0)
+    brute_count = r_stats.get("attacks_by_type", {}).get("BRUTE_FORCE", 0)
     print(f"    - Tổng số cuộc tấn công Brute-Force ghi nhận trên Dashboard: {brute_count}")
     
     r_alerts = requests.get(f"{MODULE4_IDS_URL}/api/v1/alerts?limit=1", timeout=2.0).json()
@@ -112,10 +115,10 @@ def run_bruteforce_test():
     print("  🎉 KẾT QUẢ: HỆ THỐNG PHÁT HIỆN BRUTE-FORCE VÀ TỰ ĐỘNG CHẶN IP 100% THÀNH CÔNG!")
     print("=" * 80)
     print("\n👉 BẠN CÓ THỂ MỞ TRÌNH DUYỆT ĐỂ XEM TRỰC QUAN:")
-    print(f"   1. Module 4 Cyber SOC Dashboard: http://localhost:8085")
+    print(f"   1. Module 4 Cyber SOC Dashboard: {MODULE4_IDS_URL}")
     print(f"      (Xem cột 'BRUTE Brute-Force Auth' tăng số lượng, xem bảng Real-Time Alert Stream và Proxy Blacklist)")
     print(f"   2. Thử truy cập bằng Header giả lập IP trên Postman/cURL:")
-    print(f"      curl.exe -i -H \"X-Forwarded-For: {ATTACKER_IP}\" http://localhost:8088/")
+    print(f"      curl.exe -i -H \"X-Forwarded-For: {ATTACKER_IP}\" {PROXY_GATEWAY_URL}/")
     print(f"      -> Sẽ bị trả về HTTP 403 Forbidden lập tức!")
 
 if __name__ == "__main__":

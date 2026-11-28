@@ -1,0 +1,11 @@
+# ==============================================================================
+# LOGSTASH GLOBAL SETTINGS
+# ==============================================================================
+api.enabled: true
+api.http.host: "127.0.0.1"
+api.http.port: 9600
+path.data: /usr/share/logstash/data
+xpack.monitoring.enabled: false
+pipeline.workers: 2
+pipeline.batch.size: 125
+pipeline.batch.delay: 50

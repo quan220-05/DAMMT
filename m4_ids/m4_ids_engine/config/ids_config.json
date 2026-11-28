@@ -1,0 +1,36 @@
+{
+  "engine": {
+    "max_alerts_stored": 500,
+    "cleanup_interval_seconds": 1,
+    "data_dir": "/app/data",
+    "log_dir": "/app/logs",
+    "log_level": "INFO"
+  },
+  "brute_force": {
+    "window_seconds": 30,
+    "max_failures": 5,
+    "sensitive_endpoints": [
+      "/login",
+      "/auth",
+      "/api/v1/auth",
+      "/api/v1/login",
+      "/wp-login.php",
+      "/admin",
+      "/administrator",
+      "/signin",
+      "/user/login",
+      "/api/auth/login",
+      "/token",
+      "/session"
+    ]
+  },
+  "rate_anomaly": {
+    "window_seconds": 20,
+    "max_error_requests": 10
+  },
+  "auto_block": {
+    "default_block_duration": 3600,
+    "allow_private_blocks": false,
+    "request_timeout_seconds": 3.0
+  }
+}

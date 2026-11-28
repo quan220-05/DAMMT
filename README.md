@@ -11,9 +11,9 @@ Dự án bao gồm 5 Module tích hợp:
 ---
 
 ## Module 4: Log-Based Intrusion Detection System (IDS)
-Chi tiết tài liệu và mã nguồn Module 4 nằm tại thư mục [module4_ids/](module4_ids/README.md) và [docs/ARCHITECTURE_SPEC.md](docs/ARCHITECTURE_SPEC.md).
+Chi tiết tài liệu và mã nguồn Module 4 nằm tại thư mục [m4_ids/](m4_ids/README.md) và [docs/ARCHITECTURE_SPEC.md](docs/ARCHITECTURE_SPEC.md).
 
 ### Lệnh chạy kiểm thử tự động toàn diện:
 ```powershell
-python module4_ids/tests/run_all_tests.py
+python m4_ids/tests/run_all_tests.py
 ```

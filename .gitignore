@@ -1,9 +1,34 @@
 __pycache__/
 *.pyc
-.env
-.env.*
-*.log
 .venv/
 venv/
 .idea/
 .vscode/
+
+# Environment & Secrets
+.env
+**/.env
+.env.*
+**/.env.*
+.env.local
+**/.env.local
+!.env.example
+!**/.env.example
+!.env.global
+!.env.global.example
+
+# Keys & Certificates
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Runtime Logs & Persistent Data
+*.log
+*.db
+*.db-wal
+*.db-shm
+.sincedb*
+m4_ids/*/data/*
+m4_ids/*/logs/**/*
+!**/.gitkeep

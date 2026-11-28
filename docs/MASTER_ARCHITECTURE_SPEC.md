@@ -11,9 +11,9 @@ Hệ thống tích hợp 5 Module chức năng vận hành trên nền tảng **
 sequenceDiagram
     autonumber
     actor Client as Client / User Browser
-    participant Traefik as Traefik v3.2 (Port 8088/8080)
+    participant Traefik as Traefik v3.2 (Port 8100/8180)
     participant M1 as Module 1: Core Proxy & Router (Port 8001)
-    participant M4 as Module 4: IDS & Blacklist (Port 8085)
+    participant M4 as Module 4: IDS & Blacklist (Port 8400)
     participant M5 as Module 5: Rate Limiter & Quotas (Port 8005)
     participant M3 as Module 3: Central IAM & Config (Port 8003)
     participant Backend as Target Backend (Google, Github, Web)
@@ -125,8 +125,8 @@ sequenceDiagram
 ---
 
 ### 2.3. Chuẩn Blacklist API (Module 4 <---> Module 1)
-- **Endpoint:** `POST http://module1_core_proxy:8001/api/v1/blacklist`
-- **Headers:** `X-API-Key: m4-secret-token-key`
+- **Endpoint:** `POST http://m1_proxy_core:8001/api/v1/blacklist`
+- **Headers:** `X-API-Key: <MODULE1_API_KEY>`
 - **Mục đích:** Module 4 gọi sang Module 1 khi phát hiện các cuộc tấn công SQLi, XSS, Path Traversal hoặc Brute-Force để đưa IP vào danh sách đen ngay tại tầng Proxy.
 
 ---

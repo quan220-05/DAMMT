@@ -158,7 +158,7 @@ Khi Detection Engine phát hiện mối nguy hại, Module 4 gửi bản tin c�
 - **Đường dẫn:** `/api/v1/blacklist`
 - **Headers:**
   - `Content-Type: application/json`
-  - `X-API-Key: m4-secret-token-key`
+  - `X-API-Key: <MODULE1_API_KEY>`
 - **Cấu trúc gói tin Request Payload:**
 ```json
 {
@@ -210,7 +210,7 @@ Khi Detection Engine phát hiện mối nguy hại, Module 4 gửi bản tin c�
 ### 4.2. Endpoint 2: Lấy danh sách các IP đang bị chặn
 - **Phương thức:** `GET`
 - **Đường dẫn:** `/api/v1/blacklist`
-- **Headers:** `X-API-Key: m4-secret-token-key`
+- **Headers:** `X-API-Key: <MODULE1_API_KEY>`
 - **Phản hồi:**
 ```json
 {
@@ -233,7 +233,7 @@ Khi Detection Engine phát hiện mối nguy hại, Module 4 gửi bản tin c�
 ### 4.3. Endpoint 3: Xóa / Mở chặn IP (Unblock IP)
 - **Phương thức:** `DELETE`
 - **Đường dẫn:** `/api/v1/blacklist/{ip}`
-- **Headers:** `X-API-Key: m4-secret-token-key`
+- **Headers:** `X-API-Key: <MODULE1_API_KEY>`
 - **Phản hồi:**
 ```json
 {

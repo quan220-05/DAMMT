@@ -38,7 +38,7 @@ blacklist_db: Dict[str, Dict[str, Any]] = {}
 
 # Cấu hình URLs của các Module khác (Mặc định 127.0.0.1 để tránh xung đột IPv6 trên Windows)
 MODULE3_URL = os.getenv("MODULE3_URL", "http://127.0.0.1:8003")
-MODULE4_URL = os.getenv("MODULE4_URL", "http://127.0.0.1:8085")
+MODULE4_URL = os.getenv("MODULE4_URL", "http://m4_ids_engine:8400")
 MODULE5_URL = os.getenv("MODULE5_URL", "http://127.0.0.1:8005")
 
 @app.on_event("startup")

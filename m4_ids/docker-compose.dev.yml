@@ -1,0 +1,117 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  m4_ids_engine:
+    depends_on:
+      m1_proxy_core:
+        condition: service_healthy
+
+  m1_traefik:
+    image: traefik:v3.2.3
+    container_name: m1_traefik
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    restart: unless-stopped
+    ports:
+      - "${TRAEFIK_HTTP_PORT:-8100}:8000"
+      - "127.0.0.1:${TRAEFIK_DASHBOARD_PORT:-8180}:8080"
+    environment:
+      - TZ=${TZ:-Asia/Ho_Chi_Minh}
+      - MODULE4_BACKEND_URL=http://mock_backend:8080
+    volumes:
+      - ./dev/traefik_config/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./dev/traefik_config/dynamic_conf.yml:/etc/traefik/dynamic_conf.yml:ro
+      - ./m4_logstash/logs/traefik:/var/log/traefik
+    depends_on:
+      m1_proxy_core:
+        condition: service_healthy
+      mock_backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+        reservations:
+          cpus: "0.10"
+          memory: 64M
+    logging: *default-logging
+    networks:
+      - proxy_system
+
+  m1_proxy_core:
+    image: m1_proxy_mock:v1.0.0
+    build:
+      context: ../module1_mock
+      dockerfile: Dockerfile
+      args:
+        APP_UID: "${APP_UID:-1000}"
+        APP_GID: "${APP_GID:-1000}"
+        APP_VERSION: "v1.0.0"
+    container_name: m1_proxy_core
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8001:8001"
+    environment:
+      - TZ=${TZ:-Asia/Ho_Chi_Minh}
+      - PORT=8001
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3).status==200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 256M
+        reservations:
+          cpus: "0.05"
+          memory: 64M
+    logging: *default-logging
+    networks:
+      proxy_system:
+        aliases:
+          - module1_core_proxy
+
+  mock_backend:
+    image: nginxinc/nginx-unprivileged:1.27.2-alpine3.20
+    container_name: m1_mock_backend
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    restart: unless-stopped
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64M
+        reservations:
+          cpus: "0.05"
+          memory: 16M
+    logging: *default-logging
+    networks:
+      - proxy_system
+
+networks:
+  proxy_system:
+    name: proxy_system
+    external: false
+    driver: bridge

@@ -29,7 +29,7 @@ if ROOT_DIR not in sys.path:
 M1_PORT = 8001
 M2_PORT = 8002
 M3_PORT = 8003
-M4_PORT = 8085
+M4_PORT = int(os.getenv("M4_PORT", "8400"))
 M5_PORT = 8005
 
 M1_URL = f"http://127.0.0.1:{M1_PORT}"
@@ -85,8 +85,9 @@ def main():
         print(f"[KHỞI ĐỘNG 4/5] Khởi chạy Module 4 (IDS & Security Dashboard) trên port {M4_PORT}...")
         ids_env = os.environ.copy()
         ids_env["MODULE1_API_URL"] = f"{M1_URL}/api/v1/blacklist"
+        ids_env.setdefault("IDS_DB_PATH", ":memory:")
         p4 = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "module4_ids.detection_engine.main:app", "--host", "127.0.0.1", "--port", str(M4_PORT)],
+            [sys.executable, "-m", "uvicorn", "m4_ids.m4_ids_engine.detection_engine.main:app", "--host", "127.0.0.1", "--port", str(M4_PORT)],
             cwd=ROOT_DIR, env=ids_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
         processes.append(p4)
