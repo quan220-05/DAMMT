@@ -45,7 +45,7 @@ def run_bruteforce_test():
         headers={"X-Forwarded-For": ATTACKER_IP},
         timeout=3.0
     )
-    print(f"    - Truy cập qua Traefik Gateway (Port 8088): HTTP {r_check_before.status_code} (Bình thường)")
+    print(f"    - Truy cập qua Traefik Gateway ({PROXY_GATEWAY_URL}): HTTP {r_check_before.status_code} (Bình thường)")
 
     # 2. Thực hiện 6 đợt gửi thử sai mật khẩu liên tiếp
     print(f"\n[BƯỚC 2] Bắt đầu gửi 6 lần đăng nhập sai liên tiếp từ IP {ATTACKER_IP}...")
@@ -107,7 +107,7 @@ def run_bruteforce_test():
         headers={"X-Forwarded-For": ATTACKER_IP},
         timeout=3.0
     )
-    print(f"    - Traefik Gateway (Port 8088) phản hồi: HTTP {r_blocked_gateway.status_code}")
+    print(f"    - Traefik Gateway ({PROXY_GATEWAY_URL}) phản hồi: HTTP {r_blocked_gateway.status_code}")
     print(f"    - Nội dung chặn: {r_blocked_gateway.text[:120]}")
     assert r_blocked_gateway.status_code == 403, "Lỗi: IP độc hại không bị chặn bởi HTTP 403!"
 

@@ -7,14 +7,15 @@
 ## 1. CẤU TRÚC THƯ MỤC CHUẨN HÓA (`m4_ids/`)
 
 ```text
-PROXY_SYSTEM/ (D:\DAMMT\)
+DAMMT/ (PROXY_SYSTEM root)
 ├── .env.global                             # Biến môi trường dùng chung (phi-bí-mật)
-├── .env.example                            # Mẫu biến môi trường compose tổng
-├── docker-compose.yml                      # Compose tổng hợp 5 modules trên mạng proxy_system
+├── .env.global.example                     # Mẫu biến môi trường dùng chung
+├── docs/MODULE4_INTEGRATION_GUIDE.md       # Nguyên tắc & hợp đồng ghép nối với Module 1, 2, 3, 5
+├── module1_mock/                           # Mock Module 1 phục vụ dev/E2E test cục bộ
 └── m4_ids/
     ├── docker-compose.yml                  # Compose chuẩn tự chứa của Module 4 (m4_ids_engine, m4_logstash)
     ├── docker-compose.dev.yml              # Overlay dev E2E (m1_traefik, m1_proxy_core mock, mock_backend)
-    ├── .env.example                        # Mẫu biến nhạy cảm cho Module 4 (copy sang .env)
+    ├── .env.example                        # Mẫu biến nhạy cảm cho Module 4 (copy sang m4_ids/.env)
     ├── README.md
     ├── m4_ids_engine/                      # Container 1: Detection Engine & Cyber SOC Dashboard
     │   ├── Dockerfile                      # python:3.11.11-slim-bookworm, non-root UID/GID 1000
@@ -36,18 +37,18 @@ PROXY_SYSTEM/ (D:\DAMMT\)
     │   └── dashboard/static/               # Cyber SOC Dark Theme UI
     ├── m4_logstash/                        # Container 2: Logstash 8.15.0 Real-Time Pipeline
     │   ├── config/                         # Bind mount :ro
-    │   │   ├── logstash.yml                # API :9600 loopback cho healthcheck
+    │   │   ├── logstash.yml                # API :9600 loopback; healthcheck qua HTTP input :8088
     │   │   ├── pipelines.yml
     │   │   └── pipeline/
-    │   │       ├── traefik_access_log.conf # Gửi về http://m4_ids_engine:8400/api/v1/logs/ingest
+    │   │       ├── traefik_access_log.conf # Nhận file access.log (:ro) & HTTP :8088 -> đẩy về :8400
     │   │       └── normalize_traefik.rb
     │   ├── data/                           # Bind mount rw -> /usr/share/logstash/data (.sincedb_traefik)
     │   ├── logs/
     │   │   ├── logstash/                   # Bind mount rw -> /usr/share/logstash/logs
     │   │   └── traefik/                    # Bind mount :ro -> /var/log/traefik:ro
     │   └── pipeline_runner.py              # Fallback Python pipeline runner
-    ├── dev/traefik_config/                 # Cấu hình Traefik phục vụ chạy dev/tổng
-    └── tests/                              # Bộ unit test (116 test) & giả lập tấn công
+    ├── dev/traefik_config/                 # Cấu hình Traefik mẫu phục vụ dev/tổng
+    └── tests/                              # Bộ unit test (116 test), run_all_tests.py & simulate_bruteforce_live.py
 ```
 
 ---
@@ -55,13 +56,14 @@ PROXY_SYSTEM/ (D:\DAMMT\)
 ## 2. QUY HOẠCH MẠNG, CỔNG & BẢO MẬT
 
 - **Mạng dùng chung:** `proxy_system` (khai báo `external: true` trong `m4_ids/docker-compose.yml`; chạy `docker network create --driver bridge proxy_system` trước khi khởi chạy độc lập).
-- **Dải cổng Module 4 (`8400–8499`):** `m4_ids_engine` mở `127.0.0.1:8400:8400`; `m4_logstash` không mở port ra host.
+- **Dải cổng Module 4 (`8400–8499`):** `m4_ids_engine` mở `127.0.0.1:8400:8400`; `m4_logstash` không mở port ra host (chỉ expose nội bộ `8088` và `9600`).
 - **Quản lý Secrets:** Không hardcode API key. Sao chép mẫu biến trước khi chạy Docker:
   ```powershell
   Copy-Item m4_ids/.env.example m4_ids/.env
   # Thay MODULE1_API_KEY và MODULE4_ADMIN_API_KEY bằng chuỗi ngẫu nhiên:
   # python -c "import secrets; print(secrets.token_hex(32))"
   ```
+- **Tích hợp đa module:** Xem hướng dẫn hợp đồng log, API Blacklist và checklist ghép nối với các nhóm Module 1, 2, 3, 5 tại [docs/MODULE4_INTEGRATION_GUIDE.md](../docs/MODULE4_INTEGRATION_GUIDE.md).
 
 ---
 
@@ -90,4 +92,6 @@ curl.exe -i http://127.0.0.1:8100/
 curl.exe -i "http://127.0.0.1:8100/?q=1%20UNION%20SELECT%20password" -H "X-Forwarded-For: 198.51.100.9"
 curl.exe -s http://127.0.0.1:8400/api/v1/alerts
 ```
+*(Có thể chạy thêm demo Brute-Force live sau khi stack dev đã healthy: `.venv\Scripts\python.exe m4_ids/tests/simulate_bruteforce_live.py`)*
+
 Truy cập Cyber SOC Dashboard tại **http://127.0.0.1:8400**.

@@ -237,22 +237,19 @@ class TestPipelineConfiguration(unittest.TestCase):
         self.assertIn("./m4_logstash/data:/usr/share/logstash/data", m4_services["m4_logstash"]["volumes"])
         self.assertIn("proxy_system", m4_compose["networks"])
 
-        for compose_file, prefix in (
-            (MODULE4_DIR / "docker-compose.dev.yml", "."),
-            (REPO_ROOT / "docker-compose.yml", "./m4_ids"),
-        ):
-            with self.subTest(compose=compose_file.relative_to(REPO_ROOT).as_posix()):
-                data = load_yaml(compose_file)
-                self.assertNotIn("volumes", data)
-                services = data["services"]
-                traefik_volumes = services["m1_traefik"]["volumes"]
-                self.assertIn(f"{prefix}/m4_logstash/logs/traefik:/var/log/traefik", traefik_volumes)
-                self.assertIn("m1_proxy_core", services)
-                self.assertIn("m4_ids_engine", services)
-                if "m4_logstash" in services:
-                    logstash_volumes = services["m4_logstash"]["volumes"]
-                    self.assertIn(f"{prefix}/m4_logstash/logs/traefik:/var/log/traefik:ro", logstash_volumes)
-                    self.assertTrue(any(v.endswith(":/usr/share/logstash/pipeline:ro") for v in logstash_volumes))
+        dev_compose = MODULE4_DIR / "docker-compose.dev.yml"
+        with self.subTest(compose=dev_compose.relative_to(REPO_ROOT).as_posix()):
+            data = load_yaml(dev_compose)
+            self.assertNotIn("volumes", data)
+            services = data["services"]
+            traefik_volumes = services["m1_traefik"]["volumes"]
+            self.assertIn("./m4_logstash/logs/traefik:/var/log/traefik", traefik_volumes)
+            self.assertIn("m1_proxy_core", services)
+            self.assertIn("m4_ids_engine", services)
+            if "m4_logstash" in services:
+                logstash_volumes = services["m4_logstash"]["volumes"]
+                self.assertIn("./m4_logstash/logs/traefik:/var/log/traefik:ro", logstash_volumes)
+                self.assertTrue(any(v.endswith(":/usr/share/logstash/pipeline:ro") for v in logstash_volumes))
 
     def test_10_python_runner_defaults_match_pipeline(self):
         spec = find_spec("m4_ids.m4_logstash.pipeline_runner")
