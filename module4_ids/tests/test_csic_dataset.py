@@ -31,8 +31,7 @@ ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from module4_ids.detection_engine.rules.regex_engine import PatternMatcher
-
+from m4_ids.m4_ids_engine.detection_engine.rules.regex_engine import PatternMatcher
 CSIC_CSV_PATH = os.path.join(ROOT_DIR, "module4_ids", "csic_database.csv")
 
 
